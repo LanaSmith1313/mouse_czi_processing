@@ -14,8 +14,15 @@ differences are only where the inputs come from:
 
 ch1.csv columns are z, y, x, so points, shape and voxel sizes are all (z, y, x).
 
-Writes to --out: downsampled.points, atlas.points, all_points.csv, summary.csv and
-registration_choice.json (which variant was used and how good it is).
+Writes to --out: downsampled.points, atlas.points, all_points.csv, summary.csv,
+registration_choice.json (which variant was used and how good it is) and detection_info.json,
+the full record of how these cells were obtained:
+  detection      how the cells were detected (detection_run.json written by the detector job:
+                 detector, package versions, model + checksums, every parameter, job, timings)
+  atlas_mapping  how they were put in atlas space (atlas, shapes, voxel sizes, counts)
+  registration   the registration used (registration_choice.json from registration_record.py:
+                 chosen run, QC verdict, scores of every run, brainreg settings, where the
+                 registration is published, pipeline git commit)
 """
 
 from __future__ import annotations
@@ -111,6 +118,13 @@ def main():
     parser.add_argument("--zarr", required=True, type=Path, help="ch1.ome.zarr spotiflow ran on, or its 0/.zarray")
     parser.add_argument("--evaluation", type=Path, default=None,
                         help="registration_qc/evaluation.json, copied into registration_choice.json")
+    parser.add_argument("--registration-record", type=Path, default=None,
+                        help="registration_choice.json from registration_record.py")
+    parser.add_argument("--detection-run", type=Path, default=None,
+                        help="detection_run.json written by the detector")
+    parser.add_argument("--detector", default=None, help="detector name, e.g. spotiflow")
+    parser.add_argument("--detector-version", default=None, help="detection folder name")
+    parser.add_argument("--brain", default=None)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
 
@@ -166,7 +180,41 @@ def main():
             print(f"WARNING: registration quality is {evaluation.get('quality')} "
                   f"({evaluation.get('verdict')}); points transformed anyway - check the QC "
                   f"figures", flush=True)
+    record = None
+    if args.registration_record is not None and args.registration_record.exists():
+        record = json.loads(args.registration_record.read_text())
+        choice["published"] = record.get("published")
+        choice["pipeline"] = record.get("pipeline")
     (out / "registration_choice.json").write_text(json.dumps(choice, indent=2))
+
+    detection = None
+    if args.detection_run is not None and args.detection_run.exists() and args.detection_run.stat().st_size:
+        detection = json.loads(args.detection_run.read_text())
+    else:
+        print("WARNING: no detection_run.json - detection_info.json cannot say how the cells were "
+              "detected (detections made before the pipeline recorded it)", flush=True)
+    info = {
+        "brain": args.brain or (record or {}).get("brain"),
+        "detector": args.detector or (detection or {}).get("detector"),
+        "detector_version": args.detector_version,
+        "detection": detection,
+        "atlas_mapping": {
+            "atlas": brainreg["atlas"],
+            "voxel_sizes_zyx_um": voxel_sizes,
+            "raw_orientation": raw_orientation,
+            "full_res_shape_zyx": list(full_shape),
+            "downsampled_shape_zyx": list(downsampled_shape),
+            "n_detections": int(len(cells)),
+            "n_outside_deformation_field": n_out,
+            "detections_file": args.detections.name,
+            "outputs": ["downsampled.points", "atlas.points", "all_points.csv", "summary.csv"],
+            "transformed_at": choice["transformed_at"],
+        },
+        "registration": record if record is not None else {
+            "registration": choice["registration"], "atlas": choice["atlas"],
+            "registration_quality": choice.get("registration_quality")},
+    }
+    (out / "detection_info.json").write_text(json.dumps(info, indent=2, default=str))
     print(f"summary -> {out / 'summary.csv'}", flush=True)
 
 

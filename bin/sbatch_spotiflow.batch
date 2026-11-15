@@ -31,4 +31,17 @@ micromamba activate "$SPOTIFLOW_ENV"
 
 echo "INFO: Running spotiflow predictions with arguments: $@"
 
+START=$(date +%s)
 spotiflow-predict "$@"
+STATUS=$?
+
+# Provenance: when the pipeline sets DETECTION_RUN_JSON and DETECTION_INFO_PY (the path of
+# bin/detection_info.py), record versions, model, arguments and job next to the detections.
+if [ $STATUS -eq 0 ] && [ -n "${DETECTION_RUN_JSON:-}" ] && [ -n "${DETECTION_INFO_PY:-}" ]; then
+    python "$DETECTION_INFO_PY" --out "$DETECTION_RUN_JSON" --detector spotiflow \
+        ${DETECTION_MODEL:+--model "$DETECTION_MODEL"} --input "$1" \
+        ${DETECTION_CSV:+--detections "$DETECTION_CSV"} \
+        --packages spotiflow torch numpy zarr --start "$START" --end "$(date +%s)" -- "$@" \
+        || echo "WARNING: could not write $DETECTION_RUN_JSON"
+fi
+exit $STATUS

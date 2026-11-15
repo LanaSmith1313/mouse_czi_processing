@@ -17,37 +17,9 @@ process brainregEnvInstall {
     """
 }
 
-process brainregTestEnv {
-    container 'python:3.11'
-   
-    input:
-    path brainreg_env
-   
-    output:
-    path "results.txt"
-   
-    script:
-    """
-    # Add the shared directory to Python path (handle unset PYTHONPATH)
-    export PYTHONPATH=\${PWD}/${brainreg_env}:\${PYTHONPATH:-}
-
-    python -c "
-    import sys
-    import brainreg
-    import tables
-
-    print('✓ Using shared installation!')
-    print('Python version:', sys.version.split()[0])
-    print('Brainreg version:', getattr(brainreg, '__version__', 'unknown'))
-    print('Tables version:', getattr(tables, '__version__', 'unknown'))
-    " > results.txt
-    """
-}
-
 process organizeChannelsForBrainreg {
     container 'python:3.11'
     tag "organize ${base_name}"
-    // publishDir "${params.outdir}/brainreg_ready", mode: 'copy'
 
     input:
     tuple val(base_name), path(channel_files)
@@ -107,8 +79,6 @@ process brainregRunRegistration {
     // Updated tag to include parameter combination info
     tag "brainreg_${image_name}_atlas${param_combo.atlas}_bending${param_combo.bending_energy_weight}_grid${param_combo.grid_spacing}_sigma${param_combo.smoothing_sigma_floating}"
     
-    // Updated publishDir to organize outputs by parameter combination
-    // publishDir "${params.outdir}/brainreg_output/${image_name}_bending${param_combo.bending_energy_weight}_grid${param_combo.grid_spacing}_sigma${param_combo.smoothing_sigma_floating}", mode: 'copy'
     
     input:
     path brainreg_env

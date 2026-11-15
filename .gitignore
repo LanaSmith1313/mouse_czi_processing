@@ -77,3 +77,10 @@ __pycache__/
 # Local configuration overrides
 local.config
 user.config
+# Run reports (pipeline_trace.txt, pipeline_failures_<run>.txt; see params.report_dir)
+reports/
+pipeline_failures_*.txt
+pipeline_trace.txt
+
+# Local assistant notes, not part of the published pipeline
+CLAUDE.md

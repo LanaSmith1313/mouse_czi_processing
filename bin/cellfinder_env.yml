@@ -1,0 +1,20 @@
+# Conda/micromamba environment for the cellfinder detection step.
+# Runs on the Kuma GPU cluster (h100) and is activated by bin/sbatch_cellfinder.batch. It is
+# NOT installed by the pipeline (it needs a CUDA GPU node), so create it once on Kuma, on /work:
+#
+#   micromamba create -y -p /work/<group>/envs/cellfinder -f bin/cellfinder_env.yml
+#
+# Versions are those of the env used for the detector benchmark.
+name: cellfinder
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - cellfinder==1.3.2
+      - brainglobe-utils==0.6.2
+      - keras==3.5.0
+      - torch==2.4.1
+      - zarr==2.18.3
+      - tifffile==2024.9.20

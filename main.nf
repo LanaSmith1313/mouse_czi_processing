@@ -1,10 +1,11 @@
 #!/usr/bin/env nextflow
 include { setupFiji } from './modules/fiji'
 
-include { stageFilesRSync; copyResultsToImageFolder; stageFilesRSyncSSH; publishFusedChannelsToSource } from './modules/upload_data'
+include { copyResultsToImageFolder; stageFilesRSyncSSH; publishFusedChannelsToSource } from './modules/upload_data'
 
 include {
     makeCziDatasetForBigstitcher;
+    makeBioformatsDatasetForBigstitcher;
     alignChannelsWithBigstitcher;
     alignTilesWithBigstitcher;
     icpRefinementWithBigstitcher;
@@ -16,17 +17,19 @@ include {
     publishStitchedXmlToSource; } from './modules/bigstitcher'
 
 include { brainregEnvInstall;
-          brainregTestEnv;
           brainregRunRegistration;
           downloadAtlas;
           organizeChannelsForBrainreg } from './modules/brainreg'
 
 include { omeZarrEnvInstall; convertTiffToOmeZarr; publishOmeZarr; stageFusedCh1 } from './modules/ome_zarr'
 include { spotiflowDetectKuma } from './modules/spotiflow'
+include { cellfinderDetectKuma } from './modules/cellfinder'
 include { regQcEnvInstall;
           selectBestRegistration;
+          recordBestRegistration;
           transformPointsToAtlas;
           publishFilesToSource as publishRegistrationQcToSource;
+          publishFilesToSource as publishBestRegistrationToSource;
           publishFilesToSource as publishDetectionsToSource } from './modules/registration_qc'
 
 // Helper function to ensure parameter is a list
@@ -43,6 +46,55 @@ def brainOutputDir(key) {
     }
     parts << key
     return parts.join('/')
+}
+
+// Folder of one brain on /work (OME-Zarrs, registration_qc/, detection/)
+def workBrainDir(key) {
+    return "${params.ome_zarr_output_base}/${params.user_name}/${key}"
+}
+
+// OME-Zarr of fused channel `ch` of a brain on /work
+def zarrPath(key, ch) {
+    return "${workBrainDir(key)}/ch${ch}.ome.zarr"
+}
+
+// Detectors selected with --detectors (spotiflow, cellfinder)
+def detectorList() {
+    def known = ['spotiflow', 'cellfinder']
+    def list = params.detectors ? params.detectors.toString().split(',').collect { d -> d.trim().toLowerCase() }.findAll { d -> d } : []
+    def unknown = list.findAll { d -> !(d in known) }
+    if (unknown) {
+        throw new IllegalArgumentException("Unknown detector(s) ${unknown} in --detectors (known: ${known.join(', ')})")
+    }
+    return list.unique()
+}
+
+// Output folder name of a detector: <brain>/detection/<version>
+def detectorVersion(detector) {
+    return detector == 'cellfinder' ? params.cellfinder.version : params.spotiflow_version
+}
+
+// Is this detector run in this execution (otherwise existing detections are reused)?
+def runsDetector(detector) {
+    if (params.skip_detection) return false
+    return detector == 'cellfinder' ? !params.skip_cellfinder : !params.skip_spotiflow
+}
+
+// Detections of a brain on /work: <user>/<brain>/detection/<version>/
+def detectionDir(key, version) {
+    return "${workBrainDir(key)}/detection/${version}"
+}
+
+// Folder of existing detections: the current layout, or the layout used before Nov 2026
+// (<user>/detection_results/<version>/<brain>/) for brains detected earlier
+def existingDetectionDir(key, version) {
+    def csv = "ch${params.detection_signal_channel}.csv"
+    def current = detectionDir(key, version)
+    def legacy = "${params.ome_zarr_output_base}/${params.user_name}/detection_results/${version}/${key}"
+    if (file("${current}/${csv}").exists() || !file("${legacy}/${csv}").exists()) {
+        return current
+    }
+    return legacy
 }
 
 // Registration folder name, as copyResultsToImageFolder publishes it
@@ -99,7 +151,7 @@ workflow {
     if (params.brain_id && !params.input) {
         def brain_ids = params.brain_id.split(',').collect { it.trim() }
         def constructed = brain_ids.collect { id ->
-            "${params.ssh_host}:${params.input_base_path}/${id}/Anatomy/${id}.czi"
+            "${params.ssh_host}:${params.input_base_path}/${id}/Anatomy/${id}.${params.input_extension}"
         }
         resolved_input = constructed.join(',')
         log.info "Constructed input paths from brain_id: ${resolved_input}"
@@ -121,23 +173,32 @@ workflow {
                 def key = PathUtils.getBaseKey(path_str)
                 log.info ""
                 log.info "Brain: ${key}"
-                log.info "  Input:  ${path_str}"
+                log.info "  Input:  ${path_str} (${PathUtils.inputFormat(path_str, params.input_format)} loader)"
                 if (params.user_name) {
                     def output_base = "${params.ssh_host}:${brainOutputDir(key)}"
                     log.info "  Output: ${output_base}/"
                     log.info "    XML:          ${output_base}/${key}_unregistered.xml"
                     log.info "    XML:          ${output_base}/${key}_registered.xml"
                     log.info "    Channels:     ${output_base}/ch0/, ch1/, ..."
+                    def detectors = detectorList()
                     if (!params.skip_ome_zarr) {
-                        log.info "    OME-Zarr:     ${params.ome_zarr_output_base}/${params.user_name}/${key}/ch1.ome.zarr"
+                        def zarr_channels = [params.detection_signal_channel]
+                        if ('cellfinder' in detectors) zarr_channels << params.detection_background_channel
+                        zarr_channels.unique().each { ch -> log.info "    OME-Zarr:     ${zarrPath(key, ch)}" }
                     }
-                    log.info "    Registration: ${output_base}/registration/${key}_<param_combo>/"
+                    log.info "    Registration: ${output_base}/registration/${key}_<param_combo>/   (all runs)"
                     if (!params.skip_registration_selection) {
                         log.info "    Reg. QC:      ${output_base}/registration/registration_qc/"
-                        log.info "                  ${params.ome_zarr_output_base}/${params.user_name}/${key}/registration_qc/"
-                        if (!params.skip_points_to_atlas) {
-                            log.info "    Points:       ${output_base}/detection/${params.spotiflow_version}/"
-                            log.info "                  ${params.ome_zarr_output_base}/${params.user_name}/detection_results/${params.spotiflow_version}/${key}/"
+                        log.info "                  ${workBrainDir(key)}/registration_qc/"
+                        log.info "    Best reg.:    ${output_base}/best_registration/   (best run + registration_choice.json + png)"
+                    }
+                    detectors.each { det ->
+                        def version = detectorVersion(det)
+                        def work_dir = runsDetector(det) ? detectionDir(key, version) : existingDetectionDir(key, version)
+                        log.info "    Detection:    ${det}${runsDetector(det) ? '' : ' (reused, not run)'}"
+                        log.info "                  ${work_dir}/"
+                        if (!params.skip_registration_selection && !params.skip_points_to_atlas) {
+                            log.info "                  ${output_base}/detection/${version}/   (+ atlas points, detection_info.json)"
                         }
                     }
                 } else {
@@ -173,7 +234,6 @@ workflow {
         if (resolved_input) {
             // Split by comma, trim whitespace, and create channel
             input_files = resolved_input.split(',').collect { it.trim() }
-            //images = Channel.fromList(input_files).map { file(it) }
 
             // Separate SSH paths from local paths
             images = Channel.fromList(input_files).map { path_str ->
@@ -284,11 +344,18 @@ workflow {
                 tuple(key, ds, ds, ds)
             }
 
-        // Makes a bigstitcher xml compatible file from the czi file
-        makeCziDatasetForBigstitcher(staged_files, fiji_path)
+        // Makes a BigStitcher dataset (xml) from each input: .czi files with BIOP's CZI loader,
+        // other formats (.lif, .nd2, .ims, .ome.tiff, ...) with BigStitcher's Bio-Formats loader
+        def staged_by_format = staged_files.branch { f ->
+            czi: PathUtils.inputFormat(f.name, params.input_format) == 'czi'
+            bioformats: true
+        }
+        makeCziDatasetForBigstitcher(staged_by_format.czi, fiji_path)
+        makeBioformatsDatasetForBigstitcher(staged_by_format.bioformats, fiji_path)
+        dataset_xml = makeCziDatasetForBigstitcher.out.mix(makeBioformatsDatasetForBigstitcher.out)
 
         // Add keys to both channels for joining
-        xml_with_keys = makeCziDatasetForBigstitcher.out
+        xml_with_keys = dataset_xml
             .map { xml_file ->
                 def key = PathUtils.getBaseKey(xml_file.toString())
                 tuple(key, xml_file)
@@ -325,7 +392,7 @@ workflow {
         }
 
         // Channel alignment
-        channel_aligned = alignChannelsWithBigstitcher(makeCziDatasetForBigstitcher.out, fiji_path, params.bigstitcher)
+        channel_aligned = alignChannelsWithBigstitcher(dataset_xml, fiji_path, params.bigstitcher)
 
         // Tile alignment 
         tile_aligned = alignTilesWithBigstitcher(channel_aligned.aligned_xml, fiji_path, params.bigstitcher)
@@ -405,57 +472,7 @@ workflow {
             publishFusedChannelsToSource(fused_with_output)
         }
 
-        // Convert ch1 fused TIFF to OME-Zarr on local cluster storage
-        if (!params.skip_ome_zarr && params.user_name) {
-            // Extract ch1 file from fused images and pair with brain key
-            ch1_for_zarr = fused_images.named_fused_images
-                .map { base_name, channel_files ->
-                    def file_list = channel_files instanceof List ? new ArrayList(channel_files) : [channel_files]
-                    def ch1 = file_list.find { it.name.contains('_C1') }
-                    def key = PathUtils.getBaseKey(base_name)
-                    return ch1 ? tuple(key, ch1) : null
-                }
-                .filter { it != null }
-                .map { key, ch1_tiff ->
-                    def zarr_path = "${params.ome_zarr_output_base}/${params.user_name}/${key}/ch1.ome.zarr"
-                    tuple(key, ch1_tiff, zarr_path)
-                }
-
-            ome_zarr_env = omeZarrEnvInstall()
-            convertTiffToOmeZarr(ome_zarr_env, ch1_for_zarr)
-            publishOmeZarr(convertTiffToOmeZarr.out.zarr_result)
-        }
-
-        // Spotiflow spot detection on Kuma (GPU). Normally runs on the OME-Zarr just
-        // published by the branch above. When OME-Zarr conversion is skipped
-        // (--skip_ome_zarr), it instead runs on the existing zarr already on /work —
-        // letting you re-run spotiflow without re-converting.
-        if (!params.skip_spotiflow && params.user_name) {
-            def spotiflow_zarrs
-            if (!params.skip_ome_zarr) {
-                spotiflow_zarrs = publishOmeZarr.out.published
-            } else {
-                spotiflow_zarrs = Channel
-                    .fromList(params.brain_id ? params.brain_id.split(',').collect { it.trim() } : [])
-                    .map { key -> tuple(key, "${params.ome_zarr_output_base}/${params.user_name}/${key}/ch1.ome.zarr") }
-            }
-            spotiflow_input = spotiflow_zarrs.map { key, zarr ->
-                def out_dir = "${params.ome_zarr_output_base}/${params.user_name}/detection_results/${params.spotiflow_version}/${key}"
-                tuple(key, zarr, out_dir)
-            }
-            spotiflowDetectKuma(spotiflow_input)
-        }
-    }
-
-    // Registration is skipped: stop after fusion
-    if (do_pipeline && params.skip_registration) {
-        log.info "========================================="
-        log.info "  SKIP REGISTRATION - stopping after fusion"
-        log.info "========================================="
-    }
-
-    if (do_registration) {
-        // Process each image completely through the brainreg preparation pipeline
+        // Fused voxel sizes (from the first fused channel): used by brainreg and by cellfinder
         image_processing = fused_images.named_fused_images
             .map { base_name, channel_files ->
                 // Get first channel for voxel size detection
@@ -477,6 +494,92 @@ workflow {
             image_processing.map { base_name, channel_files, first_channel -> first_channel },
             fiji_path
         )
+        // (key, x, y, z) in um
+        voxel_with_keys = voxel_results.voxel_sizes
+            .map { voxel_name, x, y, z ->
+                def key = PathUtils.getBaseKey(voxel_name)
+                tuple(key, x, y, z)
+            }
+
+        // ---------------------------------------------------------------------
+        // Cell detection (Kuma GPU) on OME-Zarrs on /work. The signal channel is
+        // always converted; the background channel too when cellfinder is used.
+        // ---------------------------------------------------------------------
+        def detectors = detectorList()
+        def sig_ch = params.detection_signal_channel as int
+        def bg_ch = params.detection_background_channel as int
+        def zarr_channels = [sig_ch]
+        if ('cellfinder' in detectors) zarr_channels << bg_ch
+        zarr_channels = zarr_channels.unique()
+
+        // Convert the fused TIFFs to OME-Zarr on local cluster storage
+        if (!params.skip_ome_zarr && params.user_name) {
+            // One (key, channel tiff, zarr path) per brain and converted channel
+            tiffs_for_zarr = fused_images.named_fused_images
+                .flatMap { base_name, channel_files ->
+                    def file_list = channel_files instanceof List ? new ArrayList(channel_files) : [channel_files]
+                    def key = PathUtils.getBaseKey(base_name)
+                    zarr_channels.collect { ch ->
+                        def tiff = file_list.find { it.name.endsWith("_C${ch}.tiff") || it.name.endsWith("_C${ch}.tif") }
+                        if (!tiff) log.warn "No fused _C${ch} channel for ${key} - no ch${ch}.ome.zarr"
+                        tiff ? tuple(key, tiff, zarrPath(key, ch)) : null
+                    }.findAll { it != null }
+                }
+
+            ome_zarr_env = omeZarrEnvInstall()
+            convertTiffToOmeZarr(ome_zarr_env, tiffs_for_zarr)
+            publishOmeZarr(convertTiffToOmeZarr.out.zarr_result)
+        }
+
+        // (key, zarr path) of a channel: just published, or (--skip_ome_zarr) the zarr
+        // already on /work, which lets you re-run detection without re-converting.
+        // Keys come from all inputs (--brain_id or --input).
+        if (!params.skip_ome_zarr && params.user_name) {
+            signal_zarrs = publishOmeZarr.out.published
+                .filter { key, zarr -> zarr.toString() == zarrPath(key, sig_ch) }
+            background_zarrs = publishOmeZarr.out.published
+                .filter { key, zarr -> zarr.toString() == zarrPath(key, bg_ch) }
+        } else {
+            signal_zarrs = images_with_keys.map { key, original_path, output_path -> tuple(key, zarrPath(key, sig_ch)) }
+            background_zarrs = images_with_keys.map { key, original_path, output_path -> tuple(key, zarrPath(key, bg_ch)) }
+        }
+
+        detection_runs = Channel.empty()
+
+        if ('spotiflow' in detectors && runsDetector('spotiflow') && params.user_name) {
+            spotiflow_input = signal_zarrs.map { key, zarr ->
+                tuple(key, zarr, detectionDir(key, params.spotiflow_version))
+            }
+            spotiflowDetectKuma(spotiflow_input)
+            detection_runs = detection_runs.mix(spotiflowDetectKuma.out.detections)
+        }
+
+        if ('cellfinder' in detectors && runsDetector('cellfinder') && params.user_name) {
+            cellfinder_input = signal_zarrs
+                .join(background_zarrs)
+                .join(voxel_with_keys)
+                .filter { key, sig_zarr, bg_zarr, x, y, z ->
+                    def ok = params.skip_ome_zarr ? file(bg_zarr).exists() : true
+                    if (!ok) log.warn "No background zarr ${bg_zarr} - skipping cellfinder for ${key} (run without --skip_ome_zarr to create it)"
+                    ok
+                }
+                .map { key, sig_zarr, bg_zarr, x, y, z ->
+                    tuple(key, sig_zarr, bg_zarr, z, y, x, detectionDir(key, params.cellfinder.version))
+                }
+            cellfinderDetectKuma(cellfinder_input)
+            detection_runs = detection_runs.mix(cellfinderDetectKuma.out.detections)
+        }
+    }
+
+    // Registration is skipped: stop after fusion
+    if (do_pipeline && params.skip_registration) {
+        log.info "========================================="
+        log.info "  SKIP REGISTRATION - stopping after fusion"
+        log.info "========================================="
+    }
+
+    if (do_registration) {
+        // image_processing and voxel_with_keys (fused voxel sizes) come from the block above
 
         // brainreg env is needed by organizeChannelsForBrainreg (uses tifffile to
         // pre-split each channel into a directory of 2D slices, which lets brainreg
@@ -496,12 +599,6 @@ workflow {
             .map { primary, additional, base_name, primary_basename ->
                 def key = PathUtils.getBaseKey(base_name)
                 tuple(key, primary, additional, base_name, primary_basename)
-            }
-
-        voxel_with_keys = voxel_results.voxel_sizes
-            .map { voxel_name, x, y, z ->
-                def key = PathUtils.getBaseKey(voxel_name)
-                tuple(key, x, y, z)
             }
 
         brainreg_input = organized_with_keys
@@ -582,10 +679,11 @@ workflow {
     }
 
     // ---------------------------------------------------------------------
-    // Registration selection: score every variant of a brain, pick the best,
-    // draw the QC figures, then push the spotiflow detections into atlas
-    // space through the chosen registration (whatever its verdict; the
-    // verdict is written next to the points in registration_choice.json).
+    // Registration selection: score every run of the sweep of a brain, pick the
+    // best, draw the QC figures and publish the best run as best_registration/.
+    // Then push every detector's detections into atlas space through the chosen
+    // registration (whatever its verdict; the verdict is written next to the
+    // points in registration_choice.json and detection_info.json).
     // ---------------------------------------------------------------------
     if (do_selection) {
         // A brain moves on as soon as all of its own variants are done; with
@@ -611,9 +709,7 @@ workflow {
                         tuple(key, qc_dir, output_path, "registration")
                     })
         }
-    }
 
-    if (do_points) {
         // (key, selected variant name, its brainreg_output dir, evaluation.json)
         selected_registration = selectBestRegistration.out.selected
             .join(variants_by_brain)
@@ -627,40 +723,69 @@ workflow {
                 tuple(key, name, dir_list[idx], evaluation)
             }
 
-        // Detections: from this run's spotiflow, or (with --skip_spotiflow) an
-        // existing ch1.csv on /work, as the spotiflow branch does for the zarr.
-        def detections
-        if (!params.skip_spotiflow) {
-            detections = spotiflowDetectKuma.out.detections
-        } else {
-            detections = images_with_keys.map { key, original_path, output_path ->
-                tuple(key, "${params.ome_zarr_output_base}/${params.user_name}/detection_results/${params.spotiflow_version}/${key}")
+        // best_registration/: every file of the chosen run + its QC figure +
+        // registration_choice.json (registration/ keeps all runs)
+        recordBestRegistration(
+            selected_registration
+                .join(selectBestRegistration.out.qc)
+                .map { key, name, dir, evaluation, qc_dir ->
+                    def root = params.user_name ? "${params.ssh_host}:${brainOutputDir(key)}" : null
+                    tuple(key, name, dir, qc_dir, root)
+                })
+
+        if (params.user_name && !params.skip_registration_transfer) {
+            publishBestRegistrationToSource(
+                recordBestRegistration.out.files
+                    .join(publishable_images)
+                    .map { key, files, original_path, output_path ->
+                        tuple(key, files instanceof List ? files : [files], output_path, "best_registration")
+                    })
+        }
+    }
+
+    if (do_points) {
+        def sig_csv = "ch${params.detection_signal_channel}.csv"
+
+        // Detections as (key, detector, version, det_dir): from the detectors run
+        // above, plus existing ones for the detectors that were skipped
+        reused_detections = images_with_keys.flatMap { key, original_path, output_path ->
+            detectorList().findAll { det -> !runsDetector(det) }.collect { det ->
+                def version = detectorVersion(det)
+                tuple(key, det, version, existingDetectionDir(key, version))
             }
         }
-        detections = detections.filter { key, det_dir ->
-            def ok = file("${det_dir}/ch1.csv").exists()
-            if (!ok) log.warn "No detections at ${det_dir}/ch1.csv - skipping points-to-atlas for ${key}"
-            ok
-        }
+        all_detections = detection_runs
+            .mix(reused_detections)
+            .filter { key, det, version, det_dir ->
+                def ok = file("${det_dir}/${sig_csv}").exists()
+                if (!ok) log.warn "No detections at ${det_dir}/${sig_csv} - skipping points-to-atlas of ${det} for ${key}"
+                ok
+            }
 
+        // One points-to-atlas per brain and detector
+        no_detection_run = file("${projectDir}/assets/NO_DETECTION_RUN")
         points_input = selected_registration
-            .join(detections)
-            .map { key, name, dir, evaluation, det_dir ->
-                def zarr = "${params.ome_zarr_output_base}/${params.user_name}/${key}/ch1.ome.zarr"
+            .join(recordBestRegistration.out.record)
+            .combine(all_detections, by: 0)
+            .map { key, name, dir, evaluation, record, det, version, det_dir ->
+                def zarr = zarrPath(key, params.detection_signal_channel)
                 def zarr_meta = file("${zarr}/0/.zarray").exists() ? file("${zarr}/0/.zarray") : file("${zarr}/0/zarr.json")
-                tuple(key, name, dir, evaluation, file("${det_dir}/ch1.csv"), zarr_meta, det_dir)
+                def run_json = file("${det_dir}/detection_run.json")
+                tuple(key, name, dir, evaluation, record, det, version, file("${det_dir}/${sig_csv}"),
+                      run_json.exists() ? run_json : no_detection_run, zarr_meta, det_dir)
             }
         transformPointsToAtlas(brainreg_install, atlas_cache, points_input)
 
         if (!params.skip_results_transfer) {
             publishDetectionsToSource(
                 transformPointsToAtlas.out.points
-                    .join(detections)
-                    .join(publishable_images)
-                    .map { key, point_files, det_dir, original_path, output_path ->
+                    .combine(publishable_images, by: 0)
+                    .map { key, version, det_dir, point_files, original_path, output_path ->
                         def files = point_files instanceof List ? point_files : [point_files]
-                        tuple(key, files + [file("${det_dir}/ch1.csv")], output_path,
-                              "detection/${params.spotiflow_version}")
+                        def extra = [sig_csv, 'detection_run.json', 'cellfinder_blocks.csv']
+                            .collect { file("${det_dir}/${it}") }
+                            .findAll { it.exists() }
+                        tuple(key, files + extra, output_path, "detection/${version}")
                     })
         }
     }
@@ -714,6 +839,12 @@ workflow omeZarrOnly {
 // WHERE (the work directory) and WHY (the tail of that task's .command.err).
 // It always writes a report file; emailing it is best-effort.
 // ---------------------------------------------------------------------------
+// Run reports go to --report_dir (default reports/), relative to the launch dir.
+def reportPath(name) {
+    def dir = params.report_dir.toString()
+    return file(dir.startsWith('/') ? "${dir}/${name}" : "${workflow.launchDir}/${dir}/${name}")
+}
+
 // Value of column `k` in a split trace row (empty if the column is missing).
 def traceField(idx, row, k) {
     return idx.containsKey(k) && idx[k] < row.size() ? row[idx[k]] : ''
@@ -735,7 +866,7 @@ def sendRunSummary() {
 
     // Parse the fixed-name trace for failed/aborted tasks.
     def failed = []
-    def traceFile = file("${workflow.launchDir}/pipeline_trace.txt")
+    def traceFile = reportPath('pipeline_trace.txt')
     if (traceFile.exists()) {
         def rows = traceFile.readLines()
         if (rows.size() > 1) {
@@ -779,7 +910,8 @@ def sendRunSummary() {
     def report = lines.join('\n')
 
     // Always write the report next to where the pipeline was launched.
-    def reportFile = file("${workflow.launchDir}/pipeline_failures_${workflow.runName}.txt")
+    def reportFile = reportPath("pipeline_failures_${workflow.runName}.txt")
+    reportFile.parent.mkdirs()
     reportFile.text = report
     log.info "Run summary written to: ${reportFile}"
 

@@ -1,0 +1,31 @@
+#!/bin/bash
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gpus=1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=90G
+#SBATCH --time=3-0
+#SBATCH --qos=normal
+#SBATCH --partition=h100
+#SBATCH --output=/home/%u/logs/%j.out
+#SBATCH --error=/home/%u/logs/%j.err
+
+# Cellfinder detection job on the Kuma GPU cluster: 1 H100, Kuma's max of 16 CPUs per GPU,
+# MaxMemPerCPU x 16. Submitted by the cellfinderDetect Nextflow process (bin/remote_sbatch.sh),
+# or manually with:
+#   sbatch bin/sbatch_cellfinder.batch <repo>/bin/cellfinder_detect.py --signal ... --out ...
+# The first argument is the Python script to run: Slurm runs a copy of this file from its spool
+# directory, so it cannot find bin/ by itself. A timed-out job is resubmitted and resumes.
+#
+# Env: CELLFINDER_ENV, a micromamba env made from bin/cellfinder_env.yml (default on /work).
+MAMBA_EXE="${MAMBA_EXE:-$HOME/.local/bin/micromamba}"
+export MAMBA_ROOT_PREFIX="${MAMBA_ROOT_PREFIX:-$HOME/micromamba}"
+_grp=$(id -gn | sed 's/-unit$//')
+CELLFINDER_ENV="${CELLFINDER_ENV:-/work/$_grp/envs/cellfinder}"
+
+eval "$("$MAMBA_EXE" shell hook --shell bash)"
+micromamba activate "$CELLFINDER_ENV"
+
+export KERAS_BACKEND=torch OPENBLAS_NUM_THREADS=1
+echo "INFO: running python $*"
+python -u "$@"

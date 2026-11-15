@@ -51,6 +51,8 @@ process convertTiffToOmeZarr {
     tuple val(brain_key), path("ch1.ome.zarr"), val(zarr_output_path), emit: zarr_result
 
     script:
+    // channel name from the target (ch1.ome.zarr -> ch1), so the ch1 script is unchanged
+    def channel_name = file(zarr_output_path).name.replaceAll(/\.ome\.zarr$/, '')
     """
     export PYTHONPATH=\${PWD}/${ome_zarr_env}:\${PYTHONPATH:-}
 
@@ -63,7 +65,7 @@ process convertTiffToOmeZarr {
     python3 tiff_to_ome_zarr.py \\
         --input "${ch1_tiff}" \\
         --output "ch1.ome.zarr" \\
-        --channel-name ch1 \\
+        --channel-name ${channel_name} \\
         --levels 6
     """
 }

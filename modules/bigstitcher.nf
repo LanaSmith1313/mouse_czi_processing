@@ -22,9 +22,42 @@ process makeCziDatasetForBigstitcher {
     """
 }
 
+/*
+ * Same as makeCziDatasetForBigstitcher, for any other single file Bio-Formats can read with tile
+ * positions in its metadata (.lif, .nd2, .ims, .ome.tiff, .vsi, ...): BigStitcher's
+ * "Automatic Loader (Bioformats based)", raw data read in place.
+ */
+process makeBioformatsDatasetForBigstitcher {
+    tag "make bigstitcher xml (bio-formats) ${image.name}"
+
+    input:
+    path image
+    env 'FIJI_PATH'
+    output:
+    path "${PathUtils.extractBasename(image.name)}_bigstitcher.xml", emit: xml_file
+
+    script:
+    def base = PathUtils.extractBasename(image.name)
+    def fiji_memory = task.memory ? "--mem=${(task.memory.toMega() * 0.8) as int}M" : ""
+    """
+    cp ${projectDir}/bin/make_bioformats_dataset_for_bigstitcher.ijm .
+
+    \${FIJI_PATH}/Fiji.app/ImageJ-linux64 --ij2 --headless --console ${fiji_memory} \\
+        --run make_bioformats_dataset_for_bigstitcher.ijm \\
+        "image_file=\\"\$(readlink -f ${image})\\",xml_out=\\"${base}_bigstitcher.xml\\",out_dir=\\"\$(pwd)/\\""
+
+    test -s "${base}_bigstitcher.xml" || { echo "ERROR: BigStitcher did not write ${base}_bigstitcher.xml"; exit 1; }
+
+    # BigStitcher stores the image path relative to the XML; later steps stage the XML in other
+    # work dirs, so make it absolute (as the CZI reader's "location" is)
+    IMAGE_ABS=\$(readlink -f ${image})
+    sed -i 's|<file type="relative">[^<]*</file>|<file type="absolute">'"\${IMAGE_ABS}"'</file>|g' "${base}_bigstitcher.xml"
+    grep -q '<file type="absolute">' "${base}_bigstitcher.xml" || { echo "ERROR: no image path in ${base}_bigstitcher.xml"; exit 1; }
+    """
+}
+
 process alignChannelsWithBigstitcher {
     tag "align channels ${xml_file.baseName}"
-    // publishDir "${params.outdir}/channel_alignment", mode: 'copy'
     
     input:
     path xml_file
@@ -112,7 +145,6 @@ process alignTilesWithBigstitcher {
 
 process icpRefinementWithBigstitcher {
     tag "icp refinement ${xml_file.baseName}"
-    // publishDir "${params.outdir}/icp_refinement", mode: 'copy'
     
     input:
     path xml_file
@@ -150,7 +182,6 @@ process icpRefinementWithBigstitcher {
 
 process reorientToASRWithBigstitcher {
         tag "asr reorientation ${xml_file.baseName}"
-    // publishDir "${params.outdir}/icp_refinement", mode: 'copy'
     
     input:
     path xml_file
@@ -298,6 +329,11 @@ process publishInitialXmlToSource {
     // Parse the original input SSH path (for XML location field pointing to the CZI)
     def sshInfo = PathUtils.parseSshPath(original_path)
     def xmlFilename = "${sshInfo.basename}_unregistered.xml"
+    // Bio-Formats datasets keep the image path in <file type="...">; for CZI this stays empty,
+    // so the CZI script is unchanged (and -resume keeps its cache)
+    def bioformatsRewrite = PathUtils.inputFormat(original_path, params.input_format) == 'bioformats'
+        ? "\n    sed -i 's|<file type=\"[a-z]*\">[^<]*</file>|<file type=\"absolute\">${sshInfo.remotePath}</file>|g' \"${xmlFilename}\""
+        : ''
 
     // Determine publish target: output tree if available, otherwise next to input
     def targetInfo = output_path
@@ -306,7 +342,7 @@ process publishInitialXmlToSource {
 
     """
     # Modify the XML file to use the correct remote path to the CZI
-    sed 's|"location":"[^"]*","id":|"location":"${sshInfo.remotePath}","id":|g' "${xml_file}" > "${xmlFilename}"
+    sed 's|"location":"[^"]*","id":|"location":"${sshInfo.remotePath}","id":|g' "${xml_file}" > "${xmlFilename}"${bioformatsRewrite}
 
     # Create target directory if needed
     ssh ${targetInfo.sshHost} "mkdir -p ${targetInfo.remotePath}"
@@ -340,6 +376,11 @@ process publishStitchedXmlToSource {
     // Parse the original input SSH path (for XML location field pointing to the CZI)
     def sshInfo = PathUtils.parseSshPath(original_path)
     def xmlFilename = "${sshInfo.basename}_registered.xml"
+    // Bio-Formats datasets keep the image path in <file type="...">; for CZI this stays empty,
+    // so the CZI script is unchanged (and -resume keeps its cache)
+    def bioformatsRewrite = PathUtils.inputFormat(original_path, params.input_format) == 'bioformats'
+        ? "\n    sed -i 's|<file type=\"[a-z]*\">[^<]*</file>|<file type=\"absolute\">${sshInfo.remotePath}</file>|g' \"${xmlFilename}\""
+        : ''
 
     // Determine publish target: output tree if available, otherwise next to input
     def targetInfo = output_path
@@ -348,7 +389,7 @@ process publishStitchedXmlToSource {
 
     """
     # Modify the XML file to use the correct remote path to the CZI
-    sed 's|"location":"[^"]*","id":|"location":"${sshInfo.remotePath}","id":|g' "${xml_file}" > "${xmlFilename}"
+    sed 's|"location":"[^"]*","id":|"location":"${sshInfo.remotePath}","id":|g' "${xml_file}" > "${xmlFilename}"${bioformatsRewrite}
 
     # Create target directory if needed
     ssh ${targetInfo.sshHost} "mkdir -p ${targetInfo.remotePath}"

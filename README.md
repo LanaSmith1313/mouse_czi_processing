@@ -1,11 +1,11 @@
 # Mouse CZI Processing Pipeline
 
-A [Nextflow](https://www.nextflow.io/) pipeline that turns raw Zeiss light-sheet **CZI** files of whole mouse brains into stitched, fused, atlas-registered volumes, plus GPU spot detection on the result.
+A [Nextflow](https://www.nextflow.io/) pipeline that turns raw light-sheet files of whole mouse brains (Zeiss **CZI**, or any tiled file Bio-Formats can read: .lif, .nd2, .ims, .ome.tiff, …) into stitched, fused, atlas-registered volumes, plus GPU cell detection (Spotiflow and/or cellfinder) mapped into the atlas.
 
 ```
-CZI  ──►  BigStitcher (stitch + fuse)  ──►  per-channel TIFFs  ──►  brainreg (atlas registration)
-                                                  │
-                                                  └──►  OME-Zarr (ch1)  ──►  Spotiflow (GPU spot detection)
+CZI / Bio-Formats file ──► BigStitcher (stitch + fuse) ──► per-channel TIFFs ──► brainreg sweep ──► best registration
+                                                              │                                        │
+                                                              └──► OME-Zarr ──► Spotiflow / cellfinder ──► cells in atlas space
 ```
 
 It is built for the **SCITAS Jed** cluster at EPFL (with GPU work sent to **Kuma**), and reads/writes the LSENS NAS over SSH. It can also run locally on a single machine for testing.
@@ -33,15 +33,17 @@ It is built for the **SCITAS Jed** cluster at EPFL (with GPU work sent to **Kuma
 | # | Stage | Process(es) | Runs on |
 |---|---|---|---|
 | 1 | **Stage input** — copy the CZI from the NAS to scratch (or reuse a pre-staged copy) | `stageFilesRSyncSSH` | Jed |
-| 2 | **Create BigStitcher dataset** from the CZI | `makeCziDatasetForBigstitcher` | Jed |
+| 2 | **Create BigStitcher dataset**: CZI with BIOP's reader, other formats with BigStitcher's Bio-Formats loader (see [Input formats](#input-formats)) | `makeCziDatasetForBigstitcher`, `makeBioformatsDatasetForBigstitcher` | Jed |
 | 3 | **Align channels → align tiles → ICP refinement** | `alignChannelsWithBigstitcher`, `alignTilesWithBigstitcher`, `icpRefinementWithBigstitcher` | Jed (`bigmem`) |
 | 4 | *(optional)* **Reorient to ASR** | `reorientToASRWithBigstitcher` | Jed |
 | 5 | **Fuse** into one TIFF per channel | `fuseBigStitcherDataset` | Jed (`bigmem`) |
 | 6 | **Publish** XMLs + fused channels to the NAS | `publishInitialXmlToSource`, `publishStitchedXmlToSource`, `publishFusedChannelsToSource` | Jed |
-| 7 | **Convert ch1 to OME-Zarr** (6-level pyramid) on `/work` | `convertTiffToOmeZarr`, `publishOmeZarr` | Jed (`bigmem`) |
-| 8 | **Spotiflow spot detection** on the OME-Zarr | `spotiflowDetectKuma` | Kuma (2× H100) |
-| 9 | **Register to a BrainGlobe atlas** with brainreg (optionally a parameter sweep) | `brainregRunRegistration` | Jed (`bigmem`) |
-| 10 | **Publish registration results** to the NAS | `copyResultsToImageFolder` | Jed |
+| 7 | **Convert to OME-Zarr** (6-level pyramid) on `/work`: ch1, plus ch0 when cellfinder is used | `convertTiffToOmeZarr`, `publishOmeZarr` | Jed (`bigmem`) |
+| 8 | **Cell detection** on the OME-Zarr(s), see [Detection](#detection) | `spotiflowDetectKuma`, `cellfinderDetectKuma` | Kuma (H100) |
+| 9 | **Register to a BrainGlobe atlas** with brainreg (a parameter sweep) | `brainregRunRegistration` | Jed (`bigmem`) |
+| 10 | **Publish all registration runs** to the NAS | `copyResultsToImageFolder` | Jed |
+| 11 | **Pick the best registration** (QC scores + figures) and publish it as `best_registration/` | `selectBestRegistration`, `recordBestRegistration` | Jed |
+| 12 | **Map the detections into the atlas** through the best registration, per detector | `transformPointsToAtlas` | Jed |
 
 Every stage runs by default. Each one can be switched off with a `--skip_*` flag (see [Skip flags](#skip-flags)).
 
@@ -52,7 +54,7 @@ Tools that the pipeline installs **itself** on first run and caches for later ru
 - an **OME-Zarr** Python environment (`iohub`, `tifffile`, …)
 - the **BrainGlobe atlas** set in `nextflow.config`
 
-The only thing you install by hand is the **Spotiflow** environment on Kuma, because it needs a GPU node (see [step 3.6](#36-spotiflow-on-kuma-one-time-gpu-setup)).
+The only things you install by hand are the **detection environments** (Spotiflow, cellfinder) on `/work`, because they need a GPU node (see [step 3.6](#36-spotiflow-on-kuma-one-time-gpu-setup)).
 
 ---
 
@@ -216,6 +218,14 @@ micromamba create -y -p /work/<group>/envs/spotiflow_12 -f bin/spotiflow_env.yml
 mkdir -p ~/logs
 ```
 
+**e. Cellfinder** (only if you use `--detectors cellfinder`): create its environment on `/work` the same way. It is found at `<env_cache_dir>/cellfinder` (or set `cellfinder.env`):
+
+```bash
+micromamba create -y -p /work/<group>/envs/cellfinder -f bin/cellfinder_env.yml
+```
+
+The stock classifier weights are downloaded by cellfinder the first time it runs (into `~/.brainglobe`).
+
 ### 3.7 Check the installation
 
 Back on Jed:
@@ -249,10 +259,12 @@ All settings are in [`nextflow.config`](nextflow.config). Any `params` value can
 | `brain_id` | — | One or more brain IDs, comma-separated (`MS181,LS010`) |
 | `user_name` | — | Output folder name, `First_Last`. **Required** for anything to be published |
 | `input` | — | Explicit input path(s) instead of `brain_id` |
+| `input_format` | `auto` | `auto` = from the extension (`.czi` → CZI reader, anything else → Bio-Formats loader), or `czi` / `bioformats` |
+| `input_extension` | `czi` | Extension used to build `--brain_id` paths |
 
 With `--brain_id`, the paths are built like this (see [DATA_LAYOUT.md](DATA_LAYOUT.md)):
 
-- **Input:** `<ssh_host>:<input_base_path>/<brain_id>/Anatomy/<brain_id>.czi`
+- **Input:** `<ssh_host>:<input_base_path>/<brain_id>/Anatomy/<brain_id>.<input_extension>`
 - **Output:** `<ssh_host>:<output_base_path>/<user_name>/<brain_id>/`
 
 ### BigStitcher (`params.bigstitcher`)
@@ -287,14 +299,47 @@ grid_spacing = [-30]
 smoothing_sigma_floating = ['-1']
 ```
 
-### Spotiflow
+### Input formats
+
+- **`.czi`**: BIOP's "Make CZI Dataset for BigStitcher" (fast Zeiss reader), as before.
+- **Anything else Bio-Formats can open as one file with tile positions in its metadata** (.lif, .nd2, .ims, .ome.tiff, .vsi, …): BigStitcher's "Automatic Loader (Bioformats based)". Series are read as tiles, channels as channels, tile positions come from the metadata, and the raw data is read in place (no resaving). All later steps are the same.
+- Not supported: already-stitched volumes, or vendor folders of separate tile files.
+- `bigstitcher.reorientation.raw_orientation` (`IPR`) describes **your** microscope: set it for other setups.
+- Bio-Formats reads very large files more slowly than the CZI reader. If stitching is slow, resave the dataset to N5 in BigStitcher and stitch that by hand.
+
+### Detection
+
+Cells are detected on the OME-Zarrs on `/work`, on Kuma (GPU), by one or both detectors:
+
+```bash
+--detectors spotiflow              # default
+--detectors cellfinder
+--detectors spotiflow,cellfinder
+```
 
 | Param | Default | Meaning |
 |---|---|---|
+| `detectors` | `spotiflow` | Comma-separated list: `spotiflow`, `cellfinder` |
+| `detection_signal_channel` | `1` | Channel the cells are detected in |
+| `detection_background_channel` | `0` | Background channel (cellfinder); also converted to OME-Zarr when cellfinder is used |
 | `kuma_host` | `lmsmith@kuma.hpc.epfl.ch` | SSH target for the GPU cluster |
 | `spotiflow_model` | `spotiflow_scratch_annotated_clean_…` | Model folder name under `models_dir` |
-| `spotiflow_version` | `spotiflow_lsfm_v6_scratch_preds` | Label used in the output path |
+| `spotiflow_version` | `spotiflow_lsfm_v6_scratch_preds` | Output folder name: `<brain>/detection/<spotiflow_version>/` |
 | `spotiflow_sbatch` | `bin/sbatch_spotiflow.batch` | GPU batch script (2× H100, 32 CPUs, 180 GB) |
+| `spotiflow_env` | `<env_cache_dir>/spotiflow_12` | Spotiflow environment on `/work` |
+| `spotiflow_args` | tile 256³, zarr levels 0 / 3 | Extra `spotiflow-predict` arguments |
+| `cellfinder.version` | `cellfinder_tuned_stock_v1` | Output folder name: `<brain>/detection/<version>/` |
+| `cellfinder.model` | `null` (stock resnet50) | Classifier: `null` for cellfinder's stock weights, or a `.keras`/`.h5` file |
+| `cellfinder.threshold` | `0.24` | p(cell) needed to keep a candidate |
+| `cellfinder.detection.*` | soma 8 µm, ball 4 × 5 µm, overlap 0.5, threshold 3 SD | Ball-filter detection settings |
+| `cellfinder.env` | `<env_cache_dir>/cellfinder` | Cellfinder environment on `/work` |
+| `cellfinder.resubmits` | `3` | Resubmissions after a Kuma time-out; the job continues where it stopped |
+
+The cellfinder defaults are the best settings from our detector benchmark: detection tuned on training crops, cellfinder's stock classifier, threshold chosen on validation crops (F1 0.865 on cre_anatomy evaluation crops). Retune them for other data.
+
+Cellfinder runs block by block (a whole brain does not fit in memory) on 1 H100 for up to 3 days per job ([bin/sbatch_cellfinder.batch](bin/sbatch_cellfinder.batch)), and checkpoints after every block.
+
+Every detection folder records how its cells were found: `detection_run.json` (written by the GPU job: detector, package versions, model and checksums, all parameters, input, Kuma job and run time) and, after mapping to the atlas, `detection_info.json` (that, plus the atlas mapping and the registration used).
 
 ### Run behaviour
 
@@ -321,6 +366,7 @@ Slurm resources per process (from the `slurm` profile):
 | brainreg registration | `bigmem` | 150 GB | 32 | 8 h |
 | Publish fused channels | `standard` | 8 GB | 2 | 12 h |
 | Spotiflow (Jed side, waits for Kuma) | `standard` | 2 GB | 1 | 1 day |
+| Cellfinder (Jed side, waits for Kuma) | `standard` | 2 GB | 1 | 14 days |
 | Staging / small publishes | login node | 2 GB | 1 | — |
 
 ---
@@ -344,15 +390,19 @@ nextflow run main.nf -resume -profile slurm --brain_id MS181,MS182,LS010 --user_
 
 Detach with `Ctrl+a` then `d`. Reattach later with `screen -r brains_batch1` (`screen -ls` lists sessions).
 
-> A trace is always written to `pipeline_trace.txt` (it is enabled in the config). You do not need `-with-trace`.
+> A trace is always written to `reports/pipeline_trace.txt` (it is enabled in the config; folder set by `--report_dir`). You do not need `-with-trace`.
 
 ### Skip flags
 
 | Flag | Skips |
 |---|---|
 | `--skip_results_transfer` | Publishing the XMLs and fused channel TIFFs to the NAS |
-| `--skip_ome_zarr` | The ch1 → OME-Zarr conversion. Spotiflow then runs on an existing zarr on `/work`, if there is one |
-| `--skip_spotiflow` | Spotiflow spot detection on Kuma |
+| `--skip_ome_zarr` | The OME-Zarr conversion. Detection then runs on the zarr(s) already on `/work`, if there are any |
+| `--skip_detection` | Running every detector. Points-to-atlas then uses the existing detections |
+| `--skip_spotiflow` | Running Spotiflow only (existing Spotiflow detections are still mapped to the atlas) |
+| `--skip_cellfinder` | Running cellfinder only (existing cellfinder detections are still mapped) |
+| `--skip_registration_selection` | Choosing the best registration (and with it `best_registration/` and points-to-atlas) |
+| `--skip_points_to_atlas` | Mapping the detections into the atlas |
 | `--skip_registration` | brainreg (stops after fusion) |
 | `--skip_registration_transfer` | Copying registration results to the NAS |
 
@@ -364,6 +414,14 @@ nextflow run main.nf -resume -profile slurm --brain_id MS181 --user_name First_L
 # Re-run only Spotiflow on an OME-Zarr that already exists on /work
 nextflow run main.nf -resume -profile slurm --brain_id MS181 --user_name First_Last \
     --skip_ome_zarr --skip_registration --skip_results_transfer
+
+# Add cellfinder to a brain that was already processed (needs ch0.ome.zarr on /work,
+# so without --skip_ome_zarr the first time); Spotiflow detections are reused
+nextflow run main.nf -resume -profile slurm --brain_id MS181 --user_name First_Last \
+    --detectors spotiflow,cellfinder --skip_spotiflow
+
+# A Leica / Nikon / ... file instead of a CZI
+nextflow run main.nf -resume -profile slurm --input user@host:/data/mouse1.lif --user_name First_Last
 ```
 
 ### Other modes
@@ -407,25 +465,42 @@ MS181/
 ├── MS181_registered.xml          # BigStitcher dataset after stitching
 ├── ch0/<fused>_C0.tiff           # fused channel 0
 ├── ch1/<fused>_C1.tiff           # fused channel 1
-└── registration/
-    └── MS181_atlas<atlas>_bending_energy_weight<x>_grid_spacing<y>_smoothing_sigma_floating<z>/
-                                  # one folder per parameter combination
+├── registration/                 # ALL runs of the sweep
+│   ├── MS181_atlas<atlas>_bending_energy_weight<x>_grid_spacing<y>_smoothing_sigma_floating<z>/
+│   │                             # one folder per parameter combination
+│   └── registration_qc/          # scores.csv, evaluation.json, QC figures
+├── best_registration/            # the best run only
+│   ├── registered_atlas.tiff, deformation_field_*.tiff, volumes.csv, brainreg.json, ...
+│   ├── MS181_registration_best.png
+│   └── registration_choice.json  # which run, why, scores of all runs, pipeline version
+└── detection/
+    └── <version>/                # one folder per detector (spotiflow_lsfm_v6_..., cellfinder_tuned_stock_v1)
+        ├── ch1.csv               # cells, z,y,x in full-resolution voxels
+        ├── atlas.points, downsampled.points, all_points.csv, summary.csv
+        ├── detection_run.json    # how the cells were detected
+        ├── detection_info.json   # detection + atlas mapping + registration used
+        └── registration_choice.json
 ```
 
 **On `/work/<group>/First_Last/`**
 
 ```
-MS181/ch1.ome.zarr                                         # 6-level OME-Zarr pyramid of ch1
-detection_results/<spotiflow_version>/MS181/               # Spotiflow predictions
+MS181/ch1.ome.zarr                 # 6-level OME-Zarr pyramid of ch1 (ch0.ome.zarr too with cellfinder)
+MS181/registration_qc/             # registration QC
+MS181/detection/<version>/         # detections + atlas points, as on the NAS
 ```
+
+Brains detected before November 2026 have their detections in the older `/work/<group>/First_Last/detection_results/<version>/<brain>/`. The pipeline still finds them there when it reuses detections.
 
 **In the launch directory**
 
 ```
-pipeline_trace.txt                      # per-task status, duration, work dir
-pipeline_failures_<run_name>.txt        # end-of-run summary (also emailed)
+reports/pipeline_trace.txt              # per-task status, duration, work dir
+reports/pipeline_failures_<run_name>.txt  # end-of-run summary (also emailed)
 .nextflow.log                           # full Nextflow log
 ```
+
+`reports/` can be changed with `--report_dir`.
 
 More detail on the folder conventions is in [DATA_LAYOUT.md](DATA_LAYOUT.md).
 
@@ -434,16 +509,16 @@ More detail on the folder conventions is in [DATA_LAYOUT.md](DATA_LAYOUT.md).
 ## 7. Monitoring, failures and resuming
 
 - **One bad brain does not stop the batch.** A failed task is retried once and then ignored, so only that brain's later steps are dropped.
-- **At the end of each run**, `pipeline_failures_<run_name>.txt` lists each failed task: *which* (process + brain), *where* (work directory) and *why* (last 20 lines of `.command.err`). The same summary is emailed to `notify_email`.
+- **At the end of each run**, `reports/pipeline_failures_<run_name>.txt` lists each failed task: *which* (process + brain), *where* (work directory) and *why* (last 20 lines of `.command.err`). The same summary is emailed to `notify_email`.
 - **To resume**, run the same command again with `-resume`. Finished steps are taken from the cache.
 - **To inspect a failed task**, `cd` into its work directory (shown in the summary) and read `.command.sh`, `.command.err` and `.command.log`.
-- **Spotiflow logs** are on Kuma in `~/logs/<jobid>.out` / `.err`.
+- **Spotiflow and cellfinder logs** are on Kuma in `~/logs/<jobid>.out` / `.err` (the job ids are in the task's `remote_job_ids.txt`).
 
 Useful commands while a run is going:
 
 ```bash
 squeue -u $USER                       # your Slurm jobs on Jed
-ssh <you>@kuma.hpc.epfl.ch squeue -u $USER   # Spotiflow jobs on Kuma
+ssh <you>@kuma.hpc.epfl.ch squeue -u $USER   # detection jobs on Kuma
 tail -f .nextflow.log
 nextflow log                          # list past runs
 ```
@@ -549,7 +624,7 @@ Settings in a `-c` file override those in `nextflow.config`.
 
 ### 9.3 A different scheduler (PBS, LSF, SGE, …)
 
-Nextflow supports [many executors](https://www.nextflow.io/docs/latest/executor.html). The `slurm` profile sets `executor = 'slurm'` both globally and inside several `withName` blocks, so override every one of them. The transfer steps (`stageFilesRSync`, `publishInitialXmlToSource`, `publishStitchedXmlToSource`, `publishOmeZarr`, `copyResultsToImageFolder`) are pinned to `local` on purpose, so leave those as they are.
+Nextflow supports [many executors](https://www.nextflow.io/docs/latest/executor.html). The `slurm` profile sets `executor = 'slurm'` both globally and inside several `withName` blocks, so override every one of them. The light publishing steps (`publishInitialXmlToSource`, `publishStitchedXmlToSource`, `publishOmeZarr`, `copyResultsToImageFolder`, `publishRegistrationQcToSource`, `publishDetectionsToSource`) are pinned to `local` on purpose, so leave those as they are.
 
 ```groovy
 // conf/mysite.config (continued) — example for PBS Pro
@@ -696,12 +771,19 @@ mouse_czi_processing/
 │   ├── bigstitcher.nf      # Dataset creation, alignment, ICP, ASR, fusion, voxel sizes
 │   ├── brainreg.nf         # brainreg env, atlas download, channel organisation, registration
 │   ├── ome_zarr.nf         # OME-Zarr env, conversion, publish
-│   └── spotiflow.nf        # Kuma job submission and polling
-├── bin/                    # Fiji macros (.ijm), Groovy scripts, Python helpers,
-│                           # Spotiflow sbatch script and env file
+│   ├── registration_qc.nf  # best-registration choice, best_registration/, points-to-atlas
+│   ├── spotiflow.nf        # Spotiflow on Kuma
+│   └── cellfinder.nf       # cellfinder on Kuma
+├── bin/                    # Fiji macros (.ijm), Groovy scripts, Python helpers, sbatch scripts
+│   ├── remote_sbatch.sh    # submit a Kuma job over SSH and wait for it (both detectors)
+│   ├── cellfinder_detect.py  # blockwise whole-brain cellfinder
+│   ├── detection_info.py   # writes detection_run.json (how cells were detected)
+│   ├── registration_record.py  # writes registration_choice.json
+│   └── *_env.yml           # Spotiflow / cellfinder environments (created on /work)
+├── assets/                 # placeholder input file
 ├── lib/PathUtils.groovy    # Basename / key helpers used to match files across stages
 ├── DATA_LAYOUT.md          # NAS folder conventions
-└── readme.md               # Original README (pipeline flowchart)
+└── reports/                # run reports (not in git)
 ```
 
 ---

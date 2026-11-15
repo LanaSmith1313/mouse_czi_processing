@@ -7,7 +7,33 @@ class PathUtils {
      */
     static String extractBasename(String pathStr) {
         def filename = pathStr.split('/')[-1]
+        return stripExtension(filename)
+    }
+
+    /**
+     * Removes the file extension; .ome.tif / .ome.tiff count as one extension
+     *   "brain.czi" -> "brain", "brain.ome.tiff" -> "brain"
+     */
+    static String stripExtension(String filename) {
+        if (filename ==~ /(?i).+\.ome\.tiff?$/) {
+            return filename.replaceAll(/(?i)\.ome\.tiff?$/, '')
+        }
         return filename.replaceAll(/\.[^.]+$/, '')
+    }
+
+    /**
+     * Input format: 'czi' (BIOP CZI loader) or 'bioformats' (BigStitcher's Bio-Formats loader,
+     * for .lif, .nd2, .ims, .ome.tiff, .vsi, ...). From the extension unless override is set.
+     */
+    static String inputFormat(String pathStr, Object override) {
+        def forced = override?.toString()?.trim()?.toLowerCase()
+        if (forced && forced != 'null' && forced != 'auto') {
+            if (!(forced in ['czi', 'bioformats'])) {
+                throw new IllegalArgumentException("--input_format must be czi, bioformats or auto, got '${forced}'")
+            }
+            return forced
+        }
+        return pathStr.toLowerCase().endsWith('.czi') ? 'czi' : 'bioformats'
     }
 
     /**
@@ -43,7 +69,7 @@ class PathUtils {
         def sshHost = parts[0]  // user@host
         def remotePath = parts[1]  // /remote/path/to/file.czi
         def remoteDir = remotePath.substring(0, remotePath.lastIndexOf('/'))
-        def basename = remotePath.split('/')[-1].replaceAll(/\.[^.]+$/, '')
+        def basename = stripExtension(remotePath.split('/')[-1])
 
         return [
             sshHost: sshHost,

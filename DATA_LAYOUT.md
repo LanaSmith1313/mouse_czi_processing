@@ -120,9 +120,10 @@ servers/analysis/
 - `<brain_id>.xml` - BigStitcher XML file
 - `<brain_id>_unregistered.xml` - BigStitcher XML before stitching
 - `<brain_id>_registered.xml` - BigStitcher XML after stitching
-- `registration/` - Brain registration results from brainreg
-  - `registration/registration_qc/` - scores of every variant, the chosen one (`selected.txt`, `evaluation.json`) and the two QC figures
-- `detection/<spotiflow_version>/` - spotiflow detections (`ch1.csv`) and their atlas-space results (`atlas.points`, `all_points.csv`, `summary.csv`, `registration_choice.json`)
+- `registration/` - All runs of the brainreg parameter sweep, one folder per run
+  - `registration/registration_qc/` - scores of every run, the chosen one (`selected.txt`, `evaluation.json`) and the two QC figures
+- `best_registration/` - The best run only: every file of that brainreg run, its QC figure (`<brain_id>_registration_best.png`) and `registration_choice.json` (which run, why, the scores of all runs, the pipeline git commit)
+- `detection/<version>/` - One folder per detector (`<spotiflow_version>`, `<cellfinder.version>`): the cells (`ch1.csv`), their atlas-space results (`atlas.points`, `all_points.csv`, `summary.csv`, `registration_choice.json`), `detection_run.json` (how the cells were detected) and `detection_info.json` (detection + atlas mapping + registration used)
 
 With `--analysis_subfolder <name>` the brain folders sit one level deeper: `<Full_Name>/<name>/<brain_id>/`.
 
@@ -148,7 +149,10 @@ This is configured as `output_base_path` in `nextflow.config` and used automatic
 /work/lsens/
 ├── Lana_Smith/
 │   ├── MS122/
-│   │   └── ch1.ome.zarr        # Multi-resolution OME-Zarr pyramid
+│   │   ├── ch1.ome.zarr        # Multi-resolution OME-Zarr pyramid
+│   │   ├── ch0.ome.zarr        # background channel, only when cellfinder is used
+│   │   ├── registration_qc/
+│   │   └── detection/<version>/   # detections + atlas points, as on the NAS
 │   └── MS181/
 │       └── ch1.ome.zarr
 ├── Biop_User/
@@ -163,6 +167,7 @@ This is configured as `output_base_path` in `nextflow.config` and used automatic
 - **Source:** Fused ch1 TIFF from BigStitcher
 - **Format:** OME-Zarr with 6 resolution levels, chunk size `(1,1,256,256,256)`
 - **Path:** `/work/lsens/<user_name>/<brain_id>/ch1.ome.zarr`
+- **Detections:** `/work/lsens/<user_name>/<brain_id>/detection/<version>/`. Brains detected before November 2026 keep theirs in `/work/lsens/<user_name>/detection_results/<version>/<brain_id>/`, where the pipeline and the `~/scripts` points-to-atlas scripts still find them.
 - **Access:** Local cluster path (no SSH needed), writable from compute nodes
 
 ---
@@ -178,7 +183,7 @@ nextflow run main.nf -resume -profile slurm --brain_id MS181 --user_name Lana_Sm
 ```
 
 The pipeline constructs:
-1. **Input:** `<ssh_host>:<input_base_path>/<brain_id>/Anatomy/<brain_id>.czi`
+1. **Input:** `<ssh_host>:<input_base_path>/<brain_id>/Anatomy/<brain_id>.<input_extension>` (`czi` by default)
 2. **Output:** `<ssh_host>:<output_base_path>/<user_name>/<brain_id>/`
 
 ### File Publishing
