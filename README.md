@@ -98,7 +98,7 @@ Changes between versions are listed in the [CHANGELOG](CHANGELOG.md).
 
 ## Citation
 
-If you use this pipeline, please cite it (see [CITATION.cff](CITATION.cff)) and the tools it is built on: BigStitcher, brainreg / BrainGlobe, Spotiflow and/or cellfinder, and the atlas you register to.
+If you use this pipeline, please cite it and the tools it is built on: BigStitcher, brainreg / BrainGlobe, Spotiflow and/or cellfinder, and the atlas you register to.
 
 ## Credits
 
