@@ -326,7 +326,7 @@ process publishInitialXmlToSource {
     path "published_xml_info.txt", emit: publish_log
 
     script:
-    // Parse the original input SSH path (for XML location field pointing to the CZI)
+    // Parse the original input path, local or user@host:/path (for the XML's image location)
     def sshInfo = PathUtils.parseSshPath(original_path)
     def xmlFilename = "${sshInfo.basename}_unregistered.xml"
     // Bio-Formats datasets keep the image path in <file type="...">; for CZI this stays empty,
@@ -335,31 +335,18 @@ process publishInitialXmlToSource {
         ? "\n    sed -i 's|<file type=\"[a-z]*\">[^<]*</file>|<file type=\"absolute\">${sshInfo.remotePath}</file>|g' \"${xmlFilename}\""
         : ''
 
-    // Determine publish target: output tree if available, otherwise next to input
-    def targetInfo = output_path
-        ? PathUtils.parseOutputPath(output_path)
-        : [sshHost: sshInfo.sshHost, remotePath: sshInfo.remoteDir]
-
     """
-    # Modify the XML file to use the correct remote path to the CZI
+    # Point the XML at the original image (where it lives on the input server or disk)
     sed 's|"location":"[^"]*","id":|"location":"${sshInfo.remotePath}","id":|g' "${xml_file}" > "${xmlFilename}"${bioformatsRewrite}
 
-    # Create target directory if needed
-    ssh ${targetInfo.sshHost} "mkdir -p ${targetInfo.remotePath}"
+    publish_to.sh '${output_path}' "${xmlFilename}"
 
-    # Copy the modified XML to output directory
-    rsync -rltvL --progress --inplace --no-perms --no-owner --no-group --no-times --modify-window=1 \
-        "${xmlFilename}" "${targetInfo.sshHost}:${targetInfo.remotePath}/"
-
-    # Create log file
-    echo "Published XML file via SSH: ${targetInfo.sshHost}:${targetInfo.remotePath}/${xmlFilename}" > published_xml_info.txt
+    echo "Published XML: ${output_path}/${xmlFilename}" > published_xml_info.txt
     echo "Source XML: ${xml_file}" >> published_xml_info.txt
     echo "Original image: ${original_path}" >> published_xml_info.txt
-    echo "Output target: ${output_path ?: 'fallback to input dir'}" >> published_xml_info.txt
+    echo "Output target: ${output_path}" >> published_xml_info.txt
     echo "Replacement path: ${sshInfo.remotePath}" >> published_xml_info.txt
     echo "Timestamp: \$(date)" >> published_xml_info.txt
-
-    echo "Successfully published XML via rsync to: ${targetInfo.sshHost}:${targetInfo.remotePath}/${xmlFilename}"
     """
 }
 
@@ -373,7 +360,7 @@ process publishStitchedXmlToSource {
     path "published_xml_info.txt", emit: publish_log
 
     script:
-    // Parse the original input SSH path (for XML location field pointing to the CZI)
+    // Parse the original input path, local or user@host:/path (for the XML's image location)
     def sshInfo = PathUtils.parseSshPath(original_path)
     def xmlFilename = "${sshInfo.basename}_registered.xml"
     // Bio-Formats datasets keep the image path in <file type="...">; for CZI this stays empty,
@@ -382,30 +369,17 @@ process publishStitchedXmlToSource {
         ? "\n    sed -i 's|<file type=\"[a-z]*\">[^<]*</file>|<file type=\"absolute\">${sshInfo.remotePath}</file>|g' \"${xmlFilename}\""
         : ''
 
-    // Determine publish target: output tree if available, otherwise next to input
-    def targetInfo = output_path
-        ? PathUtils.parseOutputPath(output_path)
-        : [sshHost: sshInfo.sshHost, remotePath: sshInfo.remoteDir]
-
     """
-    # Modify the XML file to use the correct remote path to the CZI
+    # Point the XML at the original image (where it lives on the input server or disk)
     sed 's|"location":"[^"]*","id":|"location":"${sshInfo.remotePath}","id":|g' "${xml_file}" > "${xmlFilename}"${bioformatsRewrite}
 
-    # Create target directory if needed
-    ssh ${targetInfo.sshHost} "mkdir -p ${targetInfo.remotePath}"
+    publish_to.sh '${output_path}' "${xmlFilename}"
 
-    # Copy the modified XML to output directory
-    rsync -rltvL --progress --inplace --no-perms --no-owner --no-group --no-times --modify-window=1 \
-        "${xmlFilename}" "${targetInfo.sshHost}:${targetInfo.remotePath}/"
-
-    # Create log file
-    echo "Published XML file via SSH: ${targetInfo.sshHost}:${targetInfo.remotePath}/${xmlFilename}" > published_xml_info.txt
+    echo "Published XML: ${output_path}/${xmlFilename}" > published_xml_info.txt
     echo "Source XML: ${xml_file}" >> published_xml_info.txt
     echo "Original image: ${original_path}" >> published_xml_info.txt
-    echo "Output target: ${output_path ?: 'fallback to input dir'}" >> published_xml_info.txt
+    echo "Output target: ${output_path}" >> published_xml_info.txt
     echo "Replacement path: ${sshInfo.remotePath}" >> published_xml_info.txt
     echo "Timestamp: \$(date)" >> published_xml_info.txt
-
-    echo "Successfully published XML via rsync to: ${targetInfo.sshHost}:${targetInfo.remotePath}/${xmlFilename}"
     """
 }

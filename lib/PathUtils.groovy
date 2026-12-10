@@ -59,20 +59,24 @@ class PathUtils {
     }
 
     /**
-     * Parses SSH path into components
-     * Input: "user@host:/remote/path/to/file.czi"
+     * Splits an input path into its parts. Works for "user@host:/remote/path/to/file.czi"
+     * and for a local "/path/to/file.czi" (sshHost is then null).
      * Returns: [sshHost: "user@host", remotePath: "/remote/path/to/file.czi",
      *           remoteDir: "/remote/path/to", basename: "file"]
      */
     static Map parseSshPath(String sshPath) {
-        def parts = sshPath.split(':')
-        def sshHost = parts[0]  // user@host
-        def remotePath = parts[1]  // /remote/path/to/file.czi
-        def remoteDir = remotePath.substring(0, remotePath.lastIndexOf('/'))
+        def host = null
+        def remotePath = sshPath
+        if (isSshPath(sshPath)) {
+            def idx = sshPath.indexOf(':')
+            host = sshPath.substring(0, idx)
+            remotePath = sshPath.substring(idx + 1)
+        }
+        def remoteDir = remotePath.contains('/') ? remotePath.substring(0, remotePath.lastIndexOf('/')) : '.'
         def basename = stripExtension(remotePath.split('/')[-1])
 
         return [
-            sshHost: sshHost,
+            sshHost: host,
             remotePath: remotePath,
             remoteDir: remoteDir,
             basename: basename
@@ -80,15 +84,54 @@ class PathUtils {
     }
 
     /**
-     * Parses an output SSH path (directory, no file extension)
-     * Input: "user@host:/mnt/lsens-analysis/Lana_Smith/MS181"
-     * Returns: [sshHost: "user@host", remotePath: "/mnt/lsens-analysis/Lana_Smith/MS181"]
+     * Splits an output folder (no file extension) into host and path.
+     *   "user@host:/mnt/lsens-analysis/Lana_Smith/MS181" -> [sshHost: "user@host", remotePath: "/mnt/.../MS181"]
+     *   "/data/results/MS181"                            -> [sshHost: null,        remotePath: "/data/results/MS181"]
      */
     static Map parseOutputPath(String outputPath) {
-        def parts = outputPath.split(':')
-        return [
-            sshHost: parts[0],
-            remotePath: parts[1]
-        ]
+        def info = parseSshPath(outputPath)
+        return [sshHost: info.sshHost, remotePath: info.remotePath]
+    }
+
+    /**
+     * rsync / scp style target: "host:path" for a remote folder, "path" for a local one
+     */
+    static String target(Object host, String path) {
+        return host ? "${host}:${path}" : path
+    }
+
+    /**
+     * --outdir without trailing slashes; a local relative path is made absolute
+     * against the launch directory, so publish tasks (which run in their work
+     * directory) write to the right place.
+     */
+    static String outdir(Map params, Object launchDir) {
+        def out = params.outdir?.toString()?.trim()
+        if (!out) return null
+        out = out.replaceAll('/+$', '')
+        if (!isSshPath(out) && !out.startsWith('/')) {
+            out = "${launchDir}/${out}".toString()
+        }
+        return out
+    }
+
+    /**
+     * Folder on storage the compute and GPU nodes can read and write (OME-Zarr,
+     * registration_qc, detections). --shared_outdir, else <shared_base>/<last
+     * component of outdir>, else outdir itself when outdir is local. Null when
+     * none of those apply (remote outdir and no shared storage configured).
+     */
+    static String sharedOutdir(Map params, Object launchDir) {
+        if (params.shared_outdir) {
+            def s = params.shared_outdir.toString().replaceAll('/+$', '')
+            return s.startsWith('/') ? s : "${launchDir}/${s}".toString()
+        }
+        def out = outdir(params, launchDir)
+        if (!out) return null
+        if (params.shared_base) {
+            def name = parseOutputPath(out).remotePath.split('/')[-1]
+            return "${params.shared_base.toString().replaceAll('/+$', '')}/${name}".toString()
+        }
+        return isSshPath(out) ? null : out
     }
 }

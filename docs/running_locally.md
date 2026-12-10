@@ -1,0 +1,71 @@
+# Running locally
+
+[← README](../README.md)
+
+The pipeline runs on a single Linux machine with `-profile local`. Every step runs on that machine, and no scheduler or SSH is needed.
+
+## Requirements
+
+- Linux x86-64 (Fiji runs on the host). On Windows, use WSL2. macOS is not supported.
+- Java 17+, [Nextflow ≥ 26.04](https://www.nextflow.io/docs/latest/install.html), [Apptainer](https://apptainer.org/docs/admin/main/installation.html) (or Docker, see below), `rsync`, `wget`, `unzip`, `git`
+- Internet access on the first run (Fiji, Python packages, the container image and the atlas are downloaded and cached under `./work/`)
+- Memory: the demo dataset fits in 32 GB. A whole brain at full resolution needs several hundred GB: the cluster setup gives 480 GB to alignment and fusion and 150 GB to each brainreg run. With less, raise `--bigstitcher.fusion_config.downsample`.
+
+## Demo dataset
+
+```bash
+mkdir -p test_data
+wget -O test_data/Small.czi \
+  "https://zenodo.org/records/8305531/files/Demo%20LISH%204x8%2015pct%20647.czi?download=1"
+nextflow run main.nf -profile local,test
+```
+
+Results go to `./results/Small/`. The demo is a cleared mouse brain from the LSENS lab, imaged on a Zeiss LightSheet Z1: 32 tiles (4 × 8), one channel, 1.87 µm pixels and 100 µm between planes ([Zenodo record](https://zenodo.org/records/8305531)). The planes are far apart (and its orientation may not match the default `IPR`), so expect a poor registration verdict. The demo checks that every step runs, not registration quality.
+
+## Your own files
+
+```bash
+nextflow run main.nf -profile local \
+    --input /data/raw/brain1.czi,/data/raw/brain2.czi \
+    --outdir /data/results
+```
+
+Inputs can also be remote (`user@server:/path/brain1.czi`, copied over SSH), and so can `--outdir`. See [Your own data](your_own_data.md).
+
+What runs locally:
+
+| Step | Local profile |
+|---|---|
+| Stitching, fusion, registration, QC | yes |
+| OME-Zarr | yes, into `--outdir` |
+| Detection | **off**: the detectors run on a Slurm GPU cluster over SSH ([Detection](detection.md)) |
+| Points-to-atlas | only for detections you already have (`--detectors spotiflow` reuses `<outdir>/<brain>/detection/<version>/ch1.csv`) |
+
+To limit how much of the machine Nextflow uses, add a config:
+
+```groovy
+// workstation.config
+executor.cpus   = 32
+executor.memory = '500 GB'
+process {
+    withName: 'alignChannelsWithBigstitcher|alignTilesWithBigstitcher|fuseBigStitcherDataset' { memory = '400 GB' }
+    withName: 'brainregRunRegistration' { memory = '150 GB'; cpus = 16 }
+}
+```
+
+```bash
+nextflow run main.nf -profile local -c workstation.config --input ... --outdir ...
+```
+
+Nextflow does not start a task that asks for more than `executor.memory`.
+
+## Docker instead of Apptainer
+
+```groovy
+apptainer.enabled = false
+docker.enabled    = true
+```
+
+## Development
+
+Install VS Code with the Nextflow extension for syntax checks. See [Development](development.md).

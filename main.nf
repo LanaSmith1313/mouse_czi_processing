@@ -24,6 +24,7 @@ include { brainregEnvInstall;
 include { omeZarrEnvInstall; convertTiffToOmeZarr; publishOmeZarr; stageFusedCh1 } from './modules/ome_zarr'
 include { spotiflowDetectKuma } from './modules/spotiflow'
 include { cellfinderDetectKuma } from './modules/cellfinder'
+include { writePipelineInfo } from './modules/pipeline_info'
 include { regQcEnvInstall;
           selectBestRegistration;
           recordBestRegistration;
@@ -37,20 +38,43 @@ def ensureList(param) {
     return param instanceof List ? param : [param]
 }
 
-// Remote (NAS) folder of one brain in the analysis tree, optionally nested in
-// --analysis_subfolder: <output_base_path>/<user_name>[/<analysis_subfolder>]/<key>
-def brainOutputDir(key) {
-    def parts = [params.output_base_path, params.user_name]
-    if (params.analysis_subfolder) {
-        parts << params.analysis_subfolder.toString().replaceAll('^/+|/+$', '')
-    }
-    parts << key
-    return parts.join('/')
+// --outdir (absolute; user@host:/path or a local path), null if not set
+def outdir() {
+    return PathUtils.outdir(params, workflow.launchDir)
 }
 
-// Folder of one brain on /work (OME-Zarrs, registration_qc/, detection/)
+// Folder the compute and GPU nodes share (OME-Zarr, registration_qc, detections), see
+// PathUtils.sharedOutdir. Null when --outdir is remote and no shared storage is configured.
+def sharedOutdir() {
+    return PathUtils.sharedOutdir(params, workflow.launchDir)
+}
+
+// Results folder of one brain: <outdir>/<key> (remote or local)
+def brainOutputDir(key) {
+    return "${outdir()}/${key}"
+}
+
+// Folder of one brain on the shared storage (OME-Zarrs, registration_qc/, detection/)
 def workBrainDir(key) {
-    return "${params.ome_zarr_output_base}/${params.user_name}/${key}"
+    return "${sharedOutdir()}/${key}"
+}
+
+// Parameters replaced in 1.0.0: stop with a message that says what to use instead
+def checkRetiredParams() {
+    def retired = [
+        user_name           : '--outdir <host>:<output_base_path>/<user_name> (the full output folder)',
+        analysis_subfolder  : '--outdir <host>:<output_base_path>/<user_name>/<analysis_subfolder>',
+        output_base_path    : '--outdir (the full output folder)',
+        ssh_host            : '--input_host (server holding the raw data, used with --brain_id)',
+        ome_zarr_output_base: '--shared_base (or --shared_outdir)',
+    ]
+    def used = retired.findAll { name, repl -> params[name] != null }
+    if (used) {
+        def msg = used.collect { name, repl -> "  --${name} was replaced by ${repl}" }.join('\n')
+        error "Parameters renamed in version 1.0.0:\n${msg}\n" +
+              "Example (lab members): -profile epfl --brain_id MS181 --outdir <gaspar>@haas056.rcp.epfl.ch:/mnt/lsens-analysis/First_Last\n" +
+              "See CHANGELOG.md."
+    }
 }
 
 // OME-Zarr of fused channel `ch` of a brain on /work
@@ -90,7 +114,7 @@ def detectionDir(key, version) {
 def existingDetectionDir(key, version) {
     def csv = "ch${params.detection_signal_channel}.csv"
     def current = detectionDir(key, version)
-    def legacy = "${params.ome_zarr_output_base}/${params.user_name}/detection_results/${version}/${key}"
+    def legacy = "${sharedOutdir()}/detection_results/${version}/${key}"
     if (file("${current}/${csv}").exists() || !file("${legacy}/${csv}").exists()) {
         return current
     }
@@ -140,6 +164,8 @@ def permuteVoxelsToASR(String orientation, double vx, double vy, double vz) {
 workflow {
     main:
 
+    checkRetiredParams()
+
     // OME-Zarr-only mode (replaces `-entry omeZarrOnly`, which Nextflow >= 26
     // no longer supports): convert already-fused ch1 TIFFs and do nothing else.
     if (params.ome_zarr_only) {
@@ -150,16 +176,23 @@ workflow {
     def resolved_input = params.input
     if (params.brain_id && !params.input) {
         def brain_ids = params.brain_id.split(',').collect { it.trim() }
+        if (!params.input_base_path) {
+            error "--brain_id needs --input_base_path (and --input_host for a remote server); they are set by -profile epfl. Otherwise use --input <file>[,<file>...]"
+        }
         def constructed = brain_ids.collect { id ->
-            "${params.ssh_host}:${params.input_base_path}/${id}/Anatomy/${id}.${params.input_extension}"
+            PathUtils.target(params.input_host, "${params.input_base_path}/${id}/Anatomy/${id}.${params.input_extension}")
         }
         resolved_input = constructed.join(',')
         log.info "Constructed input paths from brain_id: ${resolved_input}"
     }
 
-    // Validate user_name is set when publishing is needed
-    if (resolved_input && resolved_input.contains('@') && !params.user_name) {
-        log.warn "WARNING: --user_name not set. Output publishing to analysis directory will be disabled."
+    // Results go to --outdir: needed for everything but --dry_run and --check_voxels
+    if (!outdir() && !params.dry_run && !params.check_voxels) {
+        error "Set --outdir: the folder results are written to, e.g. --outdir /data/results or --outdir user@server:/path/results"
+    }
+    if (outdir() && !sharedOutdir() && !params.dry_run) {
+        log.warn "--outdir is on a remote server and no shared storage is set (--shared_base / --shared_outdir): " +
+                 "OME-Zarr conversion, detection and points-to-atlas are skipped."
     }
 
     // Dry run: print resolved paths and do nothing else
@@ -174,14 +207,14 @@ workflow {
                 log.info ""
                 log.info "Brain: ${key}"
                 log.info "  Input:  ${path_str} (${PathUtils.inputFormat(path_str, params.input_format)} loader)"
-                if (params.user_name) {
-                    def output_base = "${params.ssh_host}:${brainOutputDir(key)}"
+                if (outdir()) {
+                    def output_base = brainOutputDir(key)
                     log.info "  Output: ${output_base}/"
                     log.info "    XML:          ${output_base}/${key}_unregistered.xml"
                     log.info "    XML:          ${output_base}/${key}_registered.xml"
                     log.info "    Channels:     ${output_base}/ch0/, ch1/, ..."
-                    def detectors = detectorList()
-                    if (!params.skip_ome_zarr) {
+                    def detectors = sharedOutdir() ? detectorList() : []
+                    if (!params.skip_ome_zarr && sharedOutdir()) {
                         def zarr_channels = [params.detection_signal_channel]
                         if ('cellfinder' in detectors) zarr_channels << params.detection_background_channel
                         zarr_channels.unique().each { ch -> log.info "    OME-Zarr:     ${zarrPath(key, ch)}" }
@@ -189,7 +222,7 @@ workflow {
                     log.info "    Registration: ${output_base}/registration/${key}_<param_combo>/   (all runs)"
                     if (!params.skip_registration_selection) {
                         log.info "    Reg. QC:      ${output_base}/registration/registration_qc/"
-                        log.info "                  ${workBrainDir(key)}/registration_qc/"
+                        if (sharedOutdir() && sharedOutdir() != outdir()) log.info "                  ${workBrainDir(key)}/registration_qc/"
                         log.info "    Best reg.:    ${output_base}/best_registration/   (best run + registration_choice.json + png)"
                     }
                     detectors.each { det ->
@@ -198,11 +231,13 @@ workflow {
                         log.info "    Detection:    ${det}${runsDetector(det) ? '' : ' (reused, not run)'}"
                         log.info "                  ${work_dir}/"
                         if (!params.skip_registration_selection && !params.skip_points_to_atlas) {
-                            log.info "                  ${output_base}/detection/${version}/   (+ atlas points, detection_info.json)"
+                            if (brainOutputDir(key) != workBrainDir(key)) {
+                                log.info "                  ${output_base}/detection/${version}/   (+ atlas points, detection_info.json)"
+                            }
                         }
                     }
                 } else {
-                    log.info "  Output: NOT CONFIGURED (set --user_name to enable)"
+                    log.info "  Output: NOT CONFIGURED (set --outdir)"
                 }
             }
         } else {
@@ -218,7 +253,7 @@ workflow {
     def do_pipeline = do_setup && !params.check_voxels
     def do_registration = do_pipeline && !params.skip_registration
     def do_selection = do_registration && !params.skip_registration_selection
-    def do_points = do_selection && !params.skip_points_to_atlas && params.user_name
+    def do_points = do_selection && !params.skip_points_to_atlas && sharedOutdir() != null
 
     if (do_setup) {
         // Check if Fiji already exists, otherwise set it up
@@ -228,6 +263,11 @@ workflow {
         } else {
             log.info "Setting up new Fiji installation..."
             fiji_path = setupFiji()
+        }
+
+        // Versions + parameters of this run -> <outdir>/pipeline_info/<run name>/
+        if (outdir() && !params.check_voxels) {
+            writePipelineInfo(fiji_path, groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(params)), outdir())
         }
     
         // Handle input files - properly split comma-separated input
@@ -244,12 +284,6 @@ workflow {
                     // This is a local path
                     return file(path_str, checkIfExists: true)
                 }
-            }
-
-            // Publishing steps rsync to the source/analysis tree over SSH, so they
-            // only work for SSH inputs; local inputs are processed but not published
-            if (input_files.any { !PathUtils.isSshPath(it) }) {
-                log.warn "WARNING: local --input paths are processed but not published (publishing needs user@host:/path inputs)."
             }
 
             // Check for duplicate basenames - unique key is required!
@@ -273,19 +307,11 @@ workflow {
             images = Channel.empty()
         }
     
-        // Conditionally stage files based on profile or parameter
-        def shouldStageFiles = workflow.profile.contains('slurm')
-    
-        if (shouldStageFiles) {
-            log.info "File staging enabled (profile: ${workflow.profile})"
-            // Only SSH inputs need copying to scratch; local files are used in place
-            def ssh_images = images.filter { it instanceof String }
-            def local_images = images.filter { !(it instanceof String) }
-            staged_files = stageFilesRSyncSSH(ssh_images).mix(local_images)
-        } else {
-            log.info "File staging disabled - using files directly"
-            staged_files = images
-        }
+        // Remote inputs (user@host:/path) are copied to the work directory first;
+        // local files are read in place
+        def ssh_images = images.filter { it instanceof String }
+        def local_images = images.filter { !(it instanceof String) }
+        staged_files = stageFilesRSyncSSH(ssh_images).mix(local_images)
     }
     
     // Check voxels mode: extract original voxel sizes from CZI and show fusion preview
@@ -364,15 +390,11 @@ workflow {
         images_with_keys = images
             .map { original_path ->
                 def key = PathUtils.getBaseKey(original_path.toString())
-                def output_path = params.user_name
-                    ? "${params.ssh_host}:${brainOutputDir(key)}"
-                    : null
-                tuple(key, original_path, output_path)
+                tuple(key, original_path.toString(), brainOutputDir(key))
             }
 
-        // Only SSH inputs can be published (see warning above)
+        // Every input is published to --outdir (local or remote)
         publishable_images = images_with_keys
-            .filter { PathUtils.isSshPath(it[1].toString()) }  // it = [key, original_path, output_path]
 
         // Join by key (inner join - only matching items)
         xml_not_stitched_with_original_paths = xml_with_keys
@@ -383,7 +405,7 @@ workflow {
 
         // Debug: Show the pairing
         xml_not_stitched_with_original_paths.view { xml_file, original_path, output_path ->
-            "Will publish ${xml_file.name} to ${output_path ?: 'alongside ' + original_path}"
+            "Will publish ${xml_file.name} to ${output_path}"
         }
 
         // Publish XML files to output locations
@@ -426,7 +448,7 @@ workflow {
 
         // Debug: Show the pairing
         xml_with_original_paths.view { xml_file, original_path, output_path ->
-            "Will publish final xml file ${xml_file.name} to ${output_path ?: 'alongside ' + original_path}"
+            "Will publish final xml file ${xml_file.name} to ${output_path}"
         }
 
         // Publish XML files to output locations
@@ -456,7 +478,7 @@ workflow {
         )
 
         // Publish fused channel TIFFs to analysis output (ch0/, ch1/, etc.)
-        if (params.user_name && !params.skip_results_transfer) {
+        if (!params.skip_results_transfer) {
             fused_with_keys = fused_images.named_fused_images
                 .map { base_name, channel_files ->
                     def key = PathUtils.getBaseKey(base_name)
@@ -486,7 +508,7 @@ workflow {
     
         // Debug: Show what we're processing
         image_processing.view { base_name, channel_files, first_channel ->
-            "Processing image: ${base_name} with ${channel_files.size()} channels, using ${first_channel.name} for voxel sizes"
+            "Processing image: ${base_name} with ${(channel_files instanceof List ? channel_files : [channel_files]).size()} channels, using ${first_channel.name} for voxel sizes"
         }
     
         // Get voxel sizes for each image
@@ -502,10 +524,15 @@ workflow {
             }
 
         // ---------------------------------------------------------------------
-        // Cell detection (Kuma GPU) on OME-Zarrs on /work. The signal channel is
-        // always converted; the background channel too when cellfinder is used.
+        // Cell detection (Kuma GPU) on OME-Zarrs on the shared storage. The signal
+        // channel is always converted; the background channel too when cellfinder is used.
+        // Needs the shared storage (sharedOutdir); without it there is nothing to run on.
         // ---------------------------------------------------------------------
-        def detectors = detectorList()
+        def has_shared = sharedOutdir() != null
+        def detectors = has_shared ? detectorList() : []
+        if (detectors.any { det -> runsDetector(det) } && !params.kuma_host) {
+            error "Detection runs on a GPU cluster over SSH: set --kuma_host user@gpu-login-node (set by -profile epfl), or use --skip_detection"
+        }
         def sig_ch = params.detection_signal_channel as int
         def bg_ch = params.detection_background_channel as int
         def zarr_channels = [sig_ch]
@@ -513,7 +540,7 @@ workflow {
         zarr_channels = zarr_channels.unique()
 
         // Convert the fused TIFFs to OME-Zarr on local cluster storage
-        if (!params.skip_ome_zarr && params.user_name) {
+        if (!params.skip_ome_zarr && has_shared) {
             // One (key, channel tiff, zarr path) per brain and converted channel
             tiffs_for_zarr = fused_images.named_fused_images
                 .flatMap { base_name, channel_files ->
@@ -534,7 +561,7 @@ workflow {
         // (key, zarr path) of a channel: just published, or (--skip_ome_zarr) the zarr
         // already on /work, which lets you re-run detection without re-converting.
         // Keys come from all inputs (--brain_id or --input).
-        if (!params.skip_ome_zarr && params.user_name) {
+        if (!params.skip_ome_zarr && has_shared) {
             signal_zarrs = publishOmeZarr.out.published
                 .filter { key, zarr -> zarr.toString() == zarrPath(key, sig_ch) }
             background_zarrs = publishOmeZarr.out.published
@@ -546,7 +573,7 @@ workflow {
 
         detection_runs = Channel.empty()
 
-        if ('spotiflow' in detectors && runsDetector('spotiflow') && params.user_name) {
+        if ('spotiflow' in detectors && runsDetector('spotiflow')) {
             spotiflow_input = signal_zarrs.map { key, zarr ->
                 tuple(key, zarr, detectionDir(key, params.spotiflow_version))
             }
@@ -554,7 +581,7 @@ workflow {
             detection_runs = detection_runs.mix(spotiflowDetectKuma.out.detections)
         }
 
-        if ('cellfinder' in detectors && runsDetector('cellfinder') && params.user_name) {
+        if ('cellfinder' in detectors && runsDetector('cellfinder')) {
             cellfinder_input = signal_zarrs
                 .join(background_zarrs)
                 .join(voxel_with_keys)
@@ -701,7 +728,7 @@ workflow {
         regqc_env = regQcEnvInstall()
         selectBestRegistration(regqc_env, atlas_cache, variants_by_brain)
 
-        if (params.user_name && !params.skip_registration_transfer) {
+        if (!params.skip_registration_transfer) {
             publishRegistrationQcToSource(
                 selectBestRegistration.out.qc
                     .join(publishable_images)
@@ -729,11 +756,10 @@ workflow {
             selected_registration
                 .join(selectBestRegistration.out.qc)
                 .map { key, name, dir, evaluation, qc_dir ->
-                    def root = params.user_name ? "${params.ssh_host}:${brainOutputDir(key)}" : null
-                    tuple(key, name, dir, qc_dir, root)
+                    tuple(key, name, dir, qc_dir, brainOutputDir(key))
                 })
 
-        if (params.user_name && !params.skip_registration_transfer) {
+        if (!params.skip_registration_transfer) {
             publishBestRegistrationToSource(
                 recordBestRegistration.out.files
                     .join(publishable_images)
@@ -776,7 +802,8 @@ workflow {
             }
         transformPointsToAtlas(brainreg_install, atlas_cache, points_input)
 
-        if (!params.skip_results_transfer) {
+        // When the shared storage is --outdir itself (local runs) the points are already in place
+        if (!params.skip_results_transfer && sharedOutdir() != outdir()) {
             publishDetectionsToSource(
                 transformPointsToAtlas.out.points
                     .combine(publishable_images, by: 0)
@@ -795,34 +822,35 @@ workflow {
 }
 
 // OME-Zarr-only mode (run with --ome_zarr_only): skip stitching/fusion/brainreg entirely and convert
-// already-fused ch1 TIFFs (published under <output_base_path>/<user_name>[/<analysis_subfolder>]/<key>/ch1/)
-// straight to OME-Zarr on local cluster storage.
+// already-fused ch1 TIFFs (published under <outdir>/<key>/ch1/) straight to OME-Zarr on the
+// shared storage.
 //
 // Usage:
-//   nextflow run main.nf --ome_zarr_only -profile slurm \
-//       --brain_id MS190,MS191,MS192 --user_name First_Last
+//   nextflow run main.nf --ome_zarr_only -profile epfl \
+//       --brain_id MS190,MS191,MS192 --outdir <host>:/mnt/lsens-analysis/First_Last
 workflow omeZarrOnly {
     if (!params.brain_id) {
         error "omeZarrOnly requires --brain_id (comma-separated, e.g. --brain_id MS190,MS191)"
     }
-    if (!params.user_name) {
-        error "omeZarrOnly requires --user_name (e.g. --user_name First_Last)"
+    if (!outdir()) {
+        error "omeZarrOnly requires --outdir (the folder the fused channels were published to)"
+    }
+    if (!sharedOutdir()) {
+        error "omeZarrOnly requires shared storage for the OME-Zarr: set --shared_base or --shared_outdir"
     }
 
     def keys = params.brain_id.split(',').collect { it.trim() }
-    log.info "OME-Zarr-only conversion for: ${keys.join(', ')} (user: ${params.user_name})"
+    log.info "OME-Zarr-only conversion for: ${keys.join(', ')} (from ${outdir()})"
 
-    // Stage the already-fused ch1 TIFF for each brain from the remote analysis tree
+    // Stage the already-fused ch1 TIFF of each brain from the results folder
     stage_inputs = Channel.fromList(keys).map { key ->
-        def remote_ch1_dir = "${brainOutputDir(key)}/ch1"
-        tuple(key, params.ssh_host, remote_ch1_dir)
+        tuple(key, "${brainOutputDir(key)}/ch1")
     }
     staged = stageFusedCh1(stage_inputs)
 
     // Pair each staged TIFF with its target zarr path
     convert_inputs = staged.staged.map { key, ch1_tiff ->
-        def zarr_path = "${params.ome_zarr_output_base}/${params.user_name}/${key}/ch1.ome.zarr"
-        tuple(key, ch1_tiff, zarr_path)
+        tuple(key, ch1_tiff, zarrPath(key, 1))
     }
 
     ome_zarr_env = omeZarrEnvInstall()

@@ -12,11 +12,13 @@ process setupFiji {
     
     script:
     """
-    # Check and install dependencies if needed
-    if ! command -v unzip &> /dev/null; then
-        echo "Installing unzip..."
-        sudo apt update && sudo apt install -y unzip
-    fi
+    # wget and unzip are needed to install Fiji
+    for tool in wget unzip; do
+        if ! command -v \$tool &> /dev/null; then
+            echo "ERROR: '\$tool' is not installed. Install it (e.g. 'sudo apt install \$tool') and run again."
+            exit 1
+        fi
+    done
 
     # Download and setup Fiji (work in current directory)
     wget https://downloads.imagej.net/fiji/stable/fiji-stable-linux64-jdk.zip

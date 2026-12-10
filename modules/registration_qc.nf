@@ -13,7 +13,7 @@
  */
 
 process regQcEnvInstall {
-    container 'python:3.11'
+    container params.python_container
     cache 'lenient'
     storeDir params.env_cache_dir
 
@@ -23,16 +23,22 @@ process regQcEnvInstall {
     script:
     """
     python3 -m ensurepip --upgrade
-    python3 -m pip install --target regqc_env numpy scipy pandas tifffile imagecodecs matplotlib
+    # Exact versions of every package (bin/requirements/regqc_env.txt), so a fresh install
+    # matches the environment the pipeline was validated with
+    python3 -m pip install --no-deps --target regqc_env -r ${projectDir}/bin/requirements/regqc_env.txt
     echo "Installation complete"
     """
 }
 
 process selectBestRegistration {
-    container 'python:3.11'
+    container params.python_container
     tag "select registration ${key}"
-    publishDir path: { "${params.ome_zarr_output_base}/${params.user_name}/${key}" },
-               mode: 'copy', enabled: params.user_name != null
+    // registration_qc/ also goes to the shared folder (next to the OME-Zarr and detections),
+    // unless that folder is --outdir itself (it is published to <brain>/registration/ there)
+    publishDir path: { "${PathUtils.sharedOutdir(params, workflow.launchDir)}/${key}" },
+               mode: 'copy',
+               enabled: PathUtils.sharedOutdir(params, workflow.launchDir) != null &&
+                        PathUtils.sharedOutdir(params, workflow.launchDir) != PathUtils.outdir(params, workflow.launchDir)
 
     input:
     path regqc_env
@@ -78,7 +84,7 @@ process selectBestRegistration {
  * registration_choice.json, ready to publish as <brain>/best_registration/.
  */
 process recordBestRegistration {
-    container 'python:3.11'
+    container params.python_container
     tag "record best registration ${key}"
 
     input:
@@ -111,7 +117,7 @@ process recordBestRegistration {
 }
 
 process transformPointsToAtlas {
-    container 'python:3.11'
+    container params.python_container
     tag "points to atlas ${key} ${detector_version}"
     publishDir path: { "${det_dir}" }, mode: 'copy', saveAs: { fn -> fn.tokenize('/')[-1] }
 
@@ -149,8 +155,8 @@ process transformPointsToAtlas {
 }
 
 /*
- * Copies files or folders into <output_path>/<subdir>/ on the NAS. Included
- * twice in main.nf: for registration_qc/ and for the detection results.
+ * Copies files or folders into <output_path>/<subdir>/ (remote or local). Included
+ * three times in main.nf: for registration_qc/, best_registration/ and the detections.
  */
 process publishFilesToSource {
     tag "publish ${subdir} for ${key}"
@@ -159,32 +165,7 @@ process publishFilesToSource {
     tuple val(key), path(items), val(output_path), val(subdir)
 
     script:
-    def targetInfo = PathUtils.parseOutputPath(output_path)
-    def targetDir = "${targetInfo.remotePath}/${subdir}"
     """
-    # The destination is a CIFS/SMB share; retry mkdir and each rsync with
-    # backoff so a transient I/O error doesn't fail the task.
-    for attempt in 1 2 3; do
-        if ssh ${targetInfo.sshHost} "mkdir -p '${targetDir}'"; then break; fi
-        if [ \$attempt -eq 3 ]; then echo "ERROR: mkdir failed after 3 attempts"; exit 1; fi
-        sleep \$((attempt * 2))
-    done
-
-    for item in ${items}; do
-        success=0
-        for attempt in 1 2 3 4 5; do
-            if rsync -rltvL --inplace --no-perms --no-owner --no-group --no-times --modify-window=1 \\
-                "\$item" "${targetInfo.sshHost}:${targetDir}/"; then
-                success=1
-                break
-            fi
-            backoff=\$((2 ** attempt))
-            echo "rsync of \$item failed on attempt \$attempt; retrying in \${backoff}s..."
-            sleep \$backoff
-        done
-        if [ \$success -ne 1 ]; then echo "ERROR: rsync of \$item failed after 5 attempts"; exit 1; fi
-    done
-
-    echo "Published to ${targetInfo.sshHost}:${targetDir}/"
+    publish_to.sh '${output_path}/${subdir}' ${items}
     """
 }

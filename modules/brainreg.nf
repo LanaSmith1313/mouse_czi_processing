@@ -1,7 +1,7 @@
 #!/usr/bin/env nextflow
 
 process brainregEnvInstall {
-    container 'python:3.11'
+    container params.python_container
     cache 'lenient'
     storeDir params.env_cache_dir
     
@@ -12,13 +12,15 @@ process brainregEnvInstall {
     """
     # Ensure pip is available
     python3 -m ensurepip --upgrade
-    python3 -m pip install --target brainreg_env brainreg==1.0.13 tables==3.10.2 imagecodecs
+    # Exact versions of every package (bin/requirements/brainreg_env.txt), so a fresh install
+    # matches the environment the pipeline was validated with
+    python3 -m pip install --no-deps --target brainreg_env -r ${projectDir}/bin/requirements/brainreg_env.txt
     echo "Installation complete"
     """
 }
 
 process organizeChannelsForBrainreg {
-    container 'python:3.11'
+    container params.python_container
     tag "organize ${base_name}"
 
     input:
@@ -75,7 +77,7 @@ process organizeChannelsForBrainreg {
     """
 }
 process brainregRunRegistration {
-    container 'python:3.11'
+    container params.python_container
     // Updated tag to include parameter combination info
     tag "brainreg_${image_name}_atlas${param_combo.atlas}_bending${param_combo.bending_energy_weight}_grid${param_combo.grid_spacing}_sigma${param_combo.smoothing_sigma_floating}"
     
@@ -200,7 +202,7 @@ process brainregRunRegistration {
 }
 
 process downloadAtlas {
-    container 'python:3.11'
+    container params.python_container
     storeDir params.atlas_cache_dir
     
     input:

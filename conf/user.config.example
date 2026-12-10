@@ -1,0 +1,21 @@
+// Personal settings. Copy this file to user.config (not tracked by git), fill it
+// in and pass it on every run:
+//   nextflow run main.nf -profile epfl -c user.config --brain_id MS181
+// Anything set here can still be overridden on the command line.
+
+params {
+    // Server holding the raw data, for --brain_id (lab: <gaspar>@haas056.rcp.epfl.ch)
+    input_host   = '<gaspar>@haas056.rcp.epfl.ch'
+
+    // Where results go (lab: your folder on the analysis share)
+    outdir       = '<gaspar>@haas056.rcp.epfl.ch:/mnt/lsens-analysis/<First_Last>'
+
+    // GPU cluster for detection (lab: Kuma)
+    kuma_host    = '<gaspar>@kuma.hpc.epfl.ch'
+
+    // End-of-run summary (null = no mail)
+    notify_email = '<you>@epfl.ch'
+
+    // Uncomment if your Unix group is not lsens
+    // affiliation = '<group>'
+}

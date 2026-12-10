@@ -1,5 +1,5 @@
 process omeZarrEnvInstall {
-    container 'python:3.11'
+    container params.python_container
     cache 'lenient'
     storeDir params.env_cache_dir
 
@@ -9,7 +9,9 @@ process omeZarrEnvInstall {
     script:
     """
     python3 -m ensurepip --upgrade
-    python3 -m pip install --target ome_zarr_env iohub tifffile scikit-image numpy tqdm imagecodecs
+    # Exact versions of every package (bin/requirements/ome_zarr_env.txt), so a fresh install
+    # matches the environment the pipeline was validated with
+    python3 -m pip install --no-deps --target ome_zarr_env -r ${projectDir}/bin/requirements/ome_zarr_env.txt
     echo "OME-Zarr environment installation complete"
     """
 }
@@ -18,29 +20,35 @@ process stageFusedCh1 {
     tag "stage fused ch1 ${brain_key}"
 
     input:
-    tuple val(brain_key), val(ssh_host), val(remote_ch1_dir)
+    tuple val(brain_key), val(ch1_dir)
 
     output:
     tuple val(brain_key), path("${brain_key}_C1.tiff"), emit: staged
 
     script:
+    // ch1_dir is user@host:/path/ch1 or a local /path/ch1
+    def info = PathUtils.parseOutputPath(ch1_dir)
+    def list_cmd = info.sshHost
+        ? "ssh ${info.sshHost} \"ls -1 ${info.remotePath}/*_C1.tiff 2>/dev/null | head -1\""
+        : "ls -1 ${info.remotePath}/*_C1.tiff 2>/dev/null | head -1"
+    def source_prefix = info.sshHost ? "${info.sshHost}:" : ''
     """
     set -euo pipefail
     # The fused filename suffix varies with the bigstitcher steps that ran,
-    # so resolve the actual *_C1.tiff on the remote rather than hardcoding it.
-    remote_file=\$(ssh ${ssh_host} "ls -1 ${remote_ch1_dir}/*_C1.tiff 2>/dev/null | head -1")
-    if [ -z "\$remote_file" ]; then
-        echo "ERROR: no *_C1.tiff found in ${ssh_host}:${remote_ch1_dir}"
+    # so resolve the actual *_C1.tiff rather than hardcoding it.
+    found_file=\$(${list_cmd} || true)
+    if [ -z "\$found_file" ]; then
+        echo "ERROR: no *_C1.tiff found in ${ch1_dir}"
         exit 1
     fi
-    echo "Staging \$remote_file -> ${brain_key}_C1.tiff"
-    rsync -avz --progress "${ssh_host}:\$remote_file" "${brain_key}_C1.tiff"
+    echo "Staging \$found_file -> ${brain_key}_C1.tiff"
+    rsync -avzL --progress "${source_prefix}\$found_file" "${brain_key}_C1.tiff"
     test -s "${brain_key}_C1.tiff"
     """
 }
 
 process convertTiffToOmeZarr {
-    container 'python:3.11'
+    container params.python_container
     tag "ome_zarr_${brain_key}"
 
     input:
