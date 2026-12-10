@@ -58,6 +58,8 @@ You install nothing else by hand: Fiji (with BigStitcher and the BIOP readers), 
 
 **Demo dataset on one machine** (checks an installation, ~4.5 GB download):
 
+> **Note:** the demo dataset only checks that the pipeline installs and runs end to end. Its registration and detection results are not representative of real data.
+
 ```bash
 mkdir -p test_data
 wget -O test_data/Small.czi "https://zenodo.org/records/8305531/files/Demo%20LISH%204x8%2015pct%20647.czi?download=1"
