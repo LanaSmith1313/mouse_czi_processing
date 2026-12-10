@@ -94,8 +94,6 @@ Before a long run, check the paths with `--dry_run` and the voxel sizes with `--
 | [Troubleshooting](docs/troubleshooting.md) | Failures, resuming, common errors |
 | [Development](docs/development.md) | Repository layout, tests, adding a step |
 
-Changes between versions are listed in the [CHANGELOG](CHANGELOG.md).
-
 ## Citation
 
 If you use this pipeline, please cite it and the tools it is built on: BigStitcher, brainreg / BrainGlobe, Spotiflow and/or cellfinder, and the atlas you register to.

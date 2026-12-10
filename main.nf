@@ -73,7 +73,7 @@ def checkRetiredParams() {
         def msg = used.collect { name, repl -> "  --${name} was replaced by ${repl}" }.join('\n')
         error "Parameters renamed in version 1.0.0:\n${msg}\n" +
               "Example (lab members): -profile epfl --brain_id MS181 --outdir <gaspar>@haas056.rcp.epfl.ch:/mnt/lsens-analysis/First_Last\n" +
-              "See CHANGELOG.md."
+              "See docs/troubleshooting.md (Updating from a version before 1.0.0)."
     }
 }
 

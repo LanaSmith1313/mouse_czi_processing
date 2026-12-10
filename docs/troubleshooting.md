@@ -19,7 +19,7 @@ nextflow log <run name> -f name,status,workdir
 
 | Symptom | Cause / fix |
 |---|---|
-| `Parameters renamed in version 1.0.0` | `--user_name` and friends were replaced by `--outdir`, see [CHANGELOG](../CHANGELOG.md) |
+| `Parameters renamed in version 1.0.0` | `--user_name` and friends were replaced by `--outdir`, see [Updating from a version before 1.0.0](#updating-from-a-version-before-100) |
 | `Set --outdir` | Give the results folder (local or `user@host:/path`) |
 | `Permission denied (publickey)`, or the run hangs at staging/publishing | Passwordless SSH to the server is not set up ([EPFL setup](running_on_epfl.md#1-passwordless-ssh)). It must work from compute nodes too |
 | `Duplicate basenames found in input files` | Two inputs have the same file name. Rename them: names become brain IDs |
@@ -36,4 +36,23 @@ nextflow log <run name> -f name,status,workdir
 | brainreg fails with `FileNotFoundError: …/brainglobe_cache/atlas.tar.gz` | Runs before this fix downloaded the atlas again, all at once, into the work directory of the download task. Update the pipeline and rerun with `-resume` |
 | Fiji runs out of memory | Raise the task `memory` (Fiji gets 80 % of it) or `fusion_config.downsample` |
 | Registration verdict `failed` / `catastrophic` on every brain | Usually orientation (`raw_orientation`) or voxel sizes, see [Your own data](your_own_data.md) |
-| Every registration re-runs after updating to 1.0.0 | The container name changed; add `--python_container python:3.11` to resume older runs |
+| Every registration re-runs after updating to 1.0.0 | The container name changed; add `--python_container python:3.11` to resume older runs (see [below](#updating-from-a-version-before-100)) |
+
+## Updating from a version before 1.0.0
+
+Parameters that changed (the old ones stop the run with a message):
+
+- **`--outdir` replaces `--user_name`, `--analysis_subfolder` and `output_base_path`.** Give the full results folder, local or remote:
+  ```bash
+  # before
+  --user_name Lana_Smith --analysis_subfolder cohort1
+  # now
+  --outdir <gaspar>@haas056.rcp.epfl.ch:/mnt/lsens-analysis/Lana_Smith/cohort1
+  ```
+  Each brain still goes to `<outdir>/<brain_id>/`.
+- **`ssh_host` is now `input_host`.** It is only used to build `--brain_id` paths.
+- **`ome_zarr_output_base` is now `shared_base`.** OME-Zarr, registration_qc and detections go to `<shared_base>/<last folder name of outdir>/<brain_id>/`, so `--outdir …/Lana_Smith` still uses `/work/lsens/Lana_Smith/`. `--shared_outdir` sets this folder directly.
+- **Profiles:** lab members use `-profile epfl` (Jed + Kuma + LSENS NAS). `-profile slurm` now holds only generic Slurm resources, with no EPFL paths.
+- **No personal defaults:** `input_host`, `kuma_host` and `notify_email` are empty by default. Put them in `user.config` (copy `conf/user.config.example`) and pass it with `-c user.config`.
+
+Resuming a run started before 1.0.0: the container name is part of each task's cache key, so add `--python_container python:3.11` to `-resume` it without redoing its registrations. Publish steps, the Fiji steps, brainreg and points-to-atlas run once more either way, because their scripts changed.

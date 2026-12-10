@@ -84,3 +84,6 @@ pipeline_trace.txt
 
 # Local assistant notes, not part of the published pipeline
 CLAUDE.md
+
+# Release notes, kept locally
+CHANGELOG.md

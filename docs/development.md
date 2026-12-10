@@ -61,6 +61,6 @@ The brainreg, OME-Zarr and registration-QC environments are installed with `pip 
 
 ## Releasing
 
-1. Update `manifest.version` in `nextflow.config` and `CHANGELOG.md`.
+1. Update `manifest.version` in `nextflow.config`.
 2. Run the demo dataset end to end.
 3. Tag: `git tag -a v<version> -m "<version>" && git push --tags`.
