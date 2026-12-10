@@ -16,7 +16,7 @@ process makeCziDatasetForBigstitcher {
     # Copy the groovy script to the work directory
     cp ${projectDir}/bin/make_czi_dataset_for_bigstitcher.ijm .
 
-    \${FIJI_PATH}/Fiji.app/ImageJ-linux64 --ij2 --headless --console ${fiji_memory} \\
+    bash ${projectDir}/bin/run_fiji.sh ${fiji_memory} \\
         --run make_czi_dataset_for_bigstitcher.ijm \\
         'czi_file="${image}",xml_out="${image.baseName}_bigstitcher.xml"'
     """
@@ -42,7 +42,7 @@ process makeBioformatsDatasetForBigstitcher {
     """
     cp ${projectDir}/bin/make_bioformats_dataset_for_bigstitcher.ijm .
 
-    \${FIJI_PATH}/Fiji.app/ImageJ-linux64 --ij2 --headless --console ${fiji_memory} \\
+    bash ${projectDir}/bin/run_fiji.sh ${fiji_memory} \\
         --run make_bioformats_dataset_for_bigstitcher.ijm \\
         "image_file=\\"\$(readlink -f ${image})\\",xml_out=\\"${base}_bigstitcher.xml\\",out_dir=\\"\$(pwd)/\\""
 
@@ -93,7 +93,7 @@ process alignChannelsWithBigstitcher {
     echo "Parameters: \${PARAMS}"
 
     # Run Fiji
-    \${FIJI_PATH}/Fiji.app/ImageJ-linux64 --ij2 --headless --console ${fiji_memory} \\
+    bash ${projectDir}/bin/run_fiji.sh ${fiji_memory} \\
         --run align_channels_with_bigstitcher.ijm \\
         "\${PARAMS}"
 
@@ -137,7 +137,7 @@ process alignTilesWithBigstitcher {
     echo "Fiji memory setting: ${fiji_memory}" >> tile_alignment_log.txt
    
     # Run Fiji with tile alignment script
-    \${FIJI_PATH}/Fiji.app/ImageJ-linux64 --ij2 --headless --console ${fiji_memory} \\
+    bash ${projectDir}/bin/run_fiji.sh ${fiji_memory} \\
         --run align_tiles_with_bigstitcher.ijm \\
         "\${PARAMS}"
     """
@@ -174,7 +174,7 @@ process icpRefinementWithBigstitcher {
     PARAMS="xml_file=\\\""\${FULL_XML_PATH}"\\\",icp_refinement_type=\\\"${icp.icp_refinement_type}\\\",downsampling=\\\"${icp.downsampling}\\\",interest=\\\"${icp.interest}\\\",icp_max_error=\\\"${icp.icp_max_error}\\\""
     
     # Run Fiji with ICP refinement script
-    \${FIJI_PATH}/Fiji.app/ImageJ-linux64 --ij2 --headless --console ${fiji_memory} \\
+    bash ${projectDir}/bin/run_fiji.sh ${fiji_memory} \\
         --run icp_refinement_with_bigstitcher.ijm \\
         "\${PARAMS}"
     """
@@ -210,7 +210,7 @@ process reorientToASRWithBigstitcher {
     PARAMS="xml_file=\\\""\${FULL_XML_PATH}"\\\",raw_orientation=\\\"${reorient.raw_orientation}\\\",reorient_to_asr=${reorient.reorient_to_asr}"
     
     # Run Fiji with ASR reorientation script
-    \${FIJI_PATH}/Fiji.app/ImageJ-linux64 --ij2 --headless --console ${fiji_memory} \\
+    bash ${projectDir}/bin/run_fiji.sh ${fiji_memory} \\
         --run reorient_to_asr_with_bigstitcher.groovy \\
         "\${PARAMS}"
     """
@@ -248,7 +248,7 @@ process fuseBigStitcherDataset {
     echo "Channels will be split into separate files"
     
     # Run Fiji with Fusion script
-    \${FIJI_PATH}/Fiji.app/ImageJ-linux64 --ij2 --headless --console ${fiji_memory} \\
+    bash ${projectDir}/bin/run_fiji.sh ${fiji_memory} \\
         --run fuse_bigstitcher_dataset.groovy \\
         "\${PARAMS}"
     
@@ -294,7 +294,7 @@ process getVoxelSizes {
     echo "Parameters: \${PARAMS}" >> get_voxel_sizes.txt
     
     # Run Fiji with voxel sizes script
-    \${FIJI_PATH}/Fiji.app/ImageJ-linux64 --ij2 --headless --console ${fiji_memory} \\
+    bash ${projectDir}/bin/run_fiji.sh ${fiji_memory} \\
         --run get_voxel_sizes_bigstitcher_dataset.groovy \\
         "\${PARAMS}"
     

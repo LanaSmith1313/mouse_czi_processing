@@ -136,7 +136,10 @@ process transformPointsToAtlas {
     script:
     """
     export PYTHONPATH=\${PWD}/${brainreg_env}:\${PYTHONPATH:-}
-    export BRAINGLOBE_CONFIG_DIR=\${PWD}/${atlas_cache}
+    # Own brainglobe config pointing at the cache where it really is (see brainregRunRegistration)
+    mkdir -p bg_config
+    printf '[default_dirs]\\nbrainglobe_dir = %s\\ninterm_download_dir = %s\\n' "\$(readlink -f ${atlas_cache})" "\${PWD}" > bg_config/bg_config.conf
+    export BRAINGLOBE_CONFIG_DIR=\${PWD}/bg_config
     export HOME=\${PWD} OPENBLAS_NUM_THREADS=1
 
     python3 -u ${projectDir}/bin/points_to_atlas.py \\

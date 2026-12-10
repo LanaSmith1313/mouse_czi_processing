@@ -4,7 +4,7 @@
 
 ## Failures and resuming
 
-- **One bad brain does not stop the batch.** A failed task is retried once and then ignored, so only that brain's later steps are dropped.
+- **One bad brain does not stop the batch.** A failed task is retried once and then ignored, so only that brain's later steps are dropped. The run can therefore end with exit status 0 while results are missing: check the warning at the end of the log and the report below. The demo (`-profile local,test`) stops at the first failure instead.
 - **At the end of each run**, `reports/pipeline_failures_<run name>.txt` lists each failed task: *which* (process + brain), *where* (work directory) and *why* (the last lines of its `.command.err`). It is also mailed to `notify_email`.
 - **To resume**, run the same command again with `-resume`. Finished steps come from the cache.
 - **To inspect a failed task**, `cd` into its work directory and read `.command.sh` (what ran), `.command.err` and `.command.log`.
@@ -31,6 +31,9 @@ nextflow log <run name> -f name,status,workdir
 | `ERROR: 'unzip' is not installed` | Install `wget` and `unzip`, or run `setupFiji` where they exist |
 | `java: command not found` | Load Java (`module load openjdk/21.0.0_35-h27dssk` on Jed) |
 | The run dies after a few hours on the login node | It was not started inside `screen`, or the SSH session dropped |
+| Fiji steps fail with `UnsupportedClassVersionError` (`class file version 55.0` …) | The cached Fiji was installed with Java 8, which current plugins no longer run on. Delete `work/fiji_mouse_czi_processing` (or your `--fiji_cache_dir`): the next run installs Fiji with Java 21 |
+| Fusion fails with `NoClassDefFoundError: com/amazonaws/services/kms/…` | A Fiji installed by hand or before this fix lacks the AWS SDK v1 jars that bigdataviewer-biop-tools 0.16.0 needs. Delete the cached Fiji as above, or add `aws-java-sdk-core` and `aws-java-sdk-kms` (1.12.x) to its `jars/` |
+| brainreg fails with `FileNotFoundError: …/brainglobe_cache/atlas.tar.gz` | Runs before this fix downloaded the atlas again, all at once, into the work directory of the download task. Update the pipeline and rerun with `-resume` |
 | Fiji runs out of memory | Raise the task `memory` (Fiji gets 80 % of it) or `fusion_config.downsample` |
 | Registration verdict `failed` / `catastrophic` on every brain | Usually orientation (`raw_orientation`) or voxel sizes, see [Your own data](your_own_data.md) |
 | Every registration re-runs after updating to 1.0.0 | The container name changed; add `--python_container python:3.11` to resume older runs |

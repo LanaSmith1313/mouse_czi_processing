@@ -942,6 +942,11 @@ def sendRunSummary() {
     reportFile.parent.mkdirs()
     reportFile.text = report
     log.info "Run summary written to: ${reportFile}"
+    // Failed tasks are ignored (base.config), so the run can still end with exit status 0
+    if (failed) {
+        log.warn "${failed.size()} task(s) FAILED and were skipped, with the steps after them: " +
+                 "the results are incomplete. Details: ${reportFile}"
+    }
 
     // Best-effort notification; never let a mail problem crash the handler.
     // The login nodes' sendmail has no relay (mail is queued and never leaves)

@@ -20,24 +20,38 @@ process setupFiji {
         fi
     done
 
-    # Download and setup Fiji (work in current directory)
-    wget https://downloads.imagej.net/fiji/stable/fiji-stable-linux64-jdk.zip
-    unzip fiji-stable-linux64-jdk.zip
-    rm fiji-stable-linux64-jdk.zip
+    # Download and setup Fiji (work in current directory). The 'latest' distribution bundles
+    # Java 21; the 'stable' one bundles Java 8, which the current PTBIOP and BigStitcher
+    # plugins no longer run on (UnsupportedClassVersionError). It unpacks to Fiji/: keep the
+    # Fiji.app folder name the other steps use.
+    wget https://downloads.imagej.net/fiji/latest/fiji-latest-linux64-jdk.zip
+    unzip -q fiji-latest-linux64-jdk.zip
+    rm fiji-latest-linux64-jdk.zip
+    mv Fiji Fiji.app
 
     # Change to Fiji.app directory before running commands
     cd Fiji.app
-    
-    # Update Fiji twice
-    ./ImageJ-linux64 --ij2 --headless --update update
-    ./ImageJ-linux64 --ij2 --headless --update update
-    
+
+    # Update Fiji twice (no --ij2: the fiji-linux-x64 launcher passes it on to the updater,
+    # which then only prints its usage)
+    ./fiji-linux-x64 --headless --update update
+    ./fiji-linux-x64 --headless --update update
+
     # Activate update sites
-    ./ImageJ-linux64 --update add-update-sites "PTBIOP" "https://biop.epfl.ch/Fiji-Update/" "Zeiss Quick Start Reader" "https://biop.epfl.ch/Fiji-CZI/" "BigStitcher" "https://sites.imagej.net/BigStitcher/"
-    
+    ./fiji-linux-x64 --update add-update-sites "PTBIOP" "https://biop.epfl.ch/Fiji-Update/" "Zeiss Quick Start Reader" "https://biop.epfl.ch/Fiji-CZI/" "BigStitcher" "https://sites.imagej.net/BigStitcher/"
+
     # Update with new sites
-    ./ImageJ-linux64 --ij2 --headless --update update
-    
+    ./fiji-linux-x64 --headless --update update
+
+    # bigdataviewer-biop-tools 0.16.0 (AlphaSourceHelper) refers to
+    # com.amazonaws.services.kms.model.UnsupportedOperationException, from the AWS SDK v1,
+    # which current Fiji no longer ships (it has the v2 SDK). Without it the fusion fails with
+    # NoClassDefFoundError. Remove these two jars once biop-tools fixes the import.
+    AWS_V1=1.12.797
+    for artifact in aws-java-sdk-core aws-java-sdk-kms; do
+        wget -q -P jars "https://repo1.maven.org/maven2/com/amazonaws/\${artifact}/\${AWS_V1}/\${artifact}-\${AWS_V1}.jar"
+    done
+
     # Create a marker directory
     cd ..
     mkdir fiji_installation

@@ -117,9 +117,14 @@ process brainregRunRegistration {
 
     # Point brainglobe at the shared atlas cache.
     # BRAINGLOBE_CONFIG_DIR is the env var brainglobe-atlasapi actually reads
-    # (see brainglobe_atlasapi/config.py). The cache must contain a bg_config.conf
-    # whose brainglobe_dir points back to the cache itself.
-    export BRAINGLOBE_CONFIG_DIR=\${PWD}/${atlas_cache}
+    # (see brainglobe_atlasapi/config.py). Its bg_config.conf must point at the cache.
+    # The one inside the cache holds the work directory of the task that downloaded the
+    # atlas, which storeDir has since moved: brainglobe would find no atlas there and every
+    # run of the sweep would download it again into that same folder at once. So each task
+    # writes its own config, pointing at the cache where it really is.
+    mkdir -p bg_config
+    printf '[default_dirs]\\nbrainglobe_dir = %s\\ninterm_download_dir = %s\\n' "\$(readlink -f ${atlas_cache})" "\${PWD}" > bg_config/bg_config.conf
+    export BRAINGLOBE_CONFIG_DIR=\${PWD}/bg_config
     export HOME=\${PWD}
     
     echo "Processing image: ${image_name}"
