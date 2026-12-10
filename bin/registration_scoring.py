@@ -1,7 +1,6 @@
 """Brain-space scoring of every registration variant of one brain.
 
-Ported from ~/scripts/automatic_registration (scoring.py + brain_mask.py), where
-the method was developed and validated against hand-picked registrations.
+The method was developed and validated against hand-picked registrations.
 
 The unwarped downsampled registration channel is the same in every variant, so
 the tissue mask and image gradient are computed once per brain and held fixed;

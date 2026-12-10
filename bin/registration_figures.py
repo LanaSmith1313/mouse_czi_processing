@@ -3,8 +3,7 @@
 render_all_variants  one cell per variant, every cell at the same coronal,
                      horizontal and sagittal planes; grid variants laid out as
                      bending energy (rows) x grid spacing (columns). The selected
-                     variant is framed in green. Ported from
-                     ~/scripts/automatic_registration/report.py.
+                     variant is framed in green.
 render_best          the selected variant only: coronal slices spread along the
                      anteroposterior axis, plus one horizontal (transversal) and
                      one sagittal plane.

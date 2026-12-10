@@ -4,8 +4,7 @@
     registration_select.py --brain MS214 --atlas-dir <cache>/perens_lsfm_mouse_20um_v1.2 \
         --variant <name>=<dir> [--variant <name>=<dir> ...] [--out registration_qc]
 
-Selection (from ~/scripts/automatic_registration/registration_search_design.md):
-among variants that pass the regularity guard (distortion_sd at most
+Selection: among variants that pass the regularity guard (distortion_sd at most
 2x the prior median), the highest brain-space Dice wins - but every variant
 within tau Dice of it is treated as tied, since the metric cannot order
 differences that small, and the tie goes to the smoothest warp (lowest
@@ -14,8 +13,7 @@ distortion_sd).
 The verdict compares the best Dice with quality levels from a prior cohort
 (acceptable = median - 2 MAD, failed = median - 3 MAD; Dice < 0.90 is
 catastrophic anywhere). The pipeline only runs the sweep grid, so the "next
-step" is a suggestion; the adaptive search in automatic_registration/driver.py
-can act on it.
+step" is a suggestion for the user to act on.
 
 Writes to --out:
   scores.csv                         one row per variant, `selected` marks the winner
@@ -92,9 +90,9 @@ def evaluate(brain: str, table: pd.DataFrame, args) -> dict:
         if off_grid.empty:
             route = "affine rescue suggested"
             notes.append(f"{why}. A uniformly low grid points at the affine stage or the input, "
-                         f"not the freeform parameters: run the affine-rescue ladder "
-                         f"(automatic_registration/driver.py) or check orientation, brain "
-                         f"geometry, voxel sizes and the input stack.")
+                         f"not the freeform parameters: check orientation, brain geometry, "
+                         f"voxel sizes and the input stack, then rerun with other affine "
+                         f"settings (brainreg.affine_n_steps / affine_use_n_steps).")
         else:
             route = "human check"
             notes.append(f"{why}. Check orientation, brain geometry, voxel sizes and the input "
@@ -112,8 +110,8 @@ def evaluate(brain: str, table: pd.DataFrame, args) -> dict:
         notes.append(f"Best Dice {best:.3f} is below the acceptable level {acceptable:.3f}"
                      + (f" (and below the failed level {failed:.3f})" if verdict == "failed" else "")
                      + f", but the grid spread of {spread:.3f} says the freeform parameters "
-                     f"matter, so a local search around the best variant "
-                     f"(automatic_registration/driver.py) may improve it.")
+                     f"matter, so rerunning with a finer sweep around the best variant "
+                     f"(brainreg.bending_energy_weight / grid_spacing) may improve it.")
 
     tied = admissible[admissible["dice"] >= best - args.tau]
     if len(tied) > 1:

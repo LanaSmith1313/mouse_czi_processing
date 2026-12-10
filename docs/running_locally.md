@@ -8,8 +8,9 @@ The pipeline runs on a single Linux machine with `-profile local`. Every step ru
 
 - Linux x86-64 (Fiji runs on the host). On Windows, use WSL2. macOS is not supported.
 - Java 17+, [Nextflow ≥ 26.04](https://www.nextflow.io/docs/latest/install.html), [Apptainer](https://apptainer.org/docs/admin/main/installation.html) (or Docker, see below), `rsync`, `wget`, `unzip`, `git`
+- Disk: the 4.5 GB demo needs about 65 GB free (about 35 GB in `./work/`, 25 GB in `./results/`, most of it the 9 registrations of the sweep). A whole brain needs several times its CZI size. Once the results are checked, `nextflow clean -f` frees the task directories in `./work/` and keeps the cached Fiji, environments and atlas.
 - Internet access on the first run (Fiji, Python packages, the container image and the atlas are downloaded and cached under `./work/`)
-- Memory: the demo dataset fits in 32 GB. A whole brain at full resolution needs several hundred GB: the cluster setup gives 480 GB to alignment and fusion and 150 GB to each brainreg run. With less, raise `--bigstitcher.fusion_config.downsample`.
+- Memory: the demo is set to fit in 32 GB (Fiji gets 16 GB, and two registrations run at a time). A whole brain at full resolution needs several hundred GB: the cluster setup gives 480 GB to alignment and fusion and 150 GB to each brainreg run. With less, raise `--bigstitcher.fusion_config.downsample`.
 
 ## Demo dataset
 

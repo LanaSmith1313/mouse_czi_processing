@@ -33,7 +33,9 @@ First release for publication.
 - **Fusion works with current Fiji.** bigdataviewer-biop-tools 0.16.0 needs a class from the AWS SDK v1, which Fiji no longer ships; `setupFiji` adds `aws-java-sdk-core` and `aws-java-sdk-kms`.
 - **The atlas is downloaded once.** brainreg and points-to-atlas looked for the atlas in the work directory of the download task, which storeDir had moved, so every run of the sweep downloaded it again into the same folder at once, and some failed. Each task now points brainglobe at the cache where it is.
 - **The demo fails loudly.** `-profile test` stops at the first failed step instead of ignoring it and ending with exit status 0, and uses channel 0, the demo's only channel. Other runs end with a warning that names the failed tasks.
+- **The demo fits in 32 GB.** `-profile test` gives Fiji 16 GB and runs two registrations at a time. The documentation now states the disk space the demo needs (about 65 GB).
+- Registration verdicts and script comments no longer refer to scripts that are not part of this repository.
 
 ### Resuming runs started before 1.0.0
 
-The container name is part of each task's cache key. To `-resume` a run started with an older version without redoing its registrations, add `--python_container python:3.11`. Publish steps run once more either way, because their scripts changed.
+The container name is part of each task's cache key. To `-resume` a run started with an older version without redoing its registrations, add `--python_container python:3.11`. Publish steps run once more either way, because their scripts changed. So do the Fiji steps, brainreg and points-to-atlas: the way they start Fiji and find the atlas changed.
