@@ -9,7 +9,7 @@ The pipeline runs on a single Linux machine with `-profile local`. Every step ru
 - Linux x86-64 (Fiji runs on the host). On Windows, use WSL2. macOS is not supported.
 - Java 17+, [Nextflow ≥ 26.04](https://www.nextflow.io/docs/latest/install.html), [Apptainer](https://apptainer.org/docs/admin/main/installation.html) (or Docker, see below), `rsync`, `wget`, `unzip`, `git`
 - Disk: the 4.5 GB demo needs about 65 GB free (about 35 GB in `./work/`, 25 GB in `./results/`, most of it the 9 registrations of the sweep). A whole brain needs several times its CZI size. Once the results are checked, `nextflow clean -f` frees the task directories in `./work/` and keeps the cached Fiji, environments and atlas.
-- Internet access on the first run (Fiji, Python packages, the container image and the atlas are downloaded and cached under `./work/`)
+- Internet access on the first run (Fiji, Python packages, the container image and the atlas are downloaded and cached under `./work/`; the Spotiflow environment, 1.6 GB, only when you run detection)
 - Memory: the demo is set to fit in 32 GB (Fiji gets 16 GB, and two registrations run at a time). A whole brain at full resolution needs several hundred GB: the cluster setup gives 480 GB to alignment and fusion and 150 GB to each brainreg run. With less, raise `--bigstitcher.fusion_config.downsample`.
 
 ## Demo dataset
@@ -39,8 +39,8 @@ What runs locally:
 |---|---|
 | Stitching, fusion, registration, QC | yes |
 | OME-Zarr | yes, into `--outdir` |
-| Detection | **off**: the detectors run on a Slurm GPU cluster over SSH ([Detection](detection.md)) |
-| Points-to-atlas | only for detections you already have (`--detectors spotiflow` reuses `<outdir>/<brain>/detection/<version>/ch1.csv`) |
+| Detection | off by default. `--detectors spotiflow` runs Spotiflow on this machine's CPU, with the model in `./work/models/` ([Detection › On one machine](detection.md#on-one-machine-no-gpu-cluster)). cellfinder needs the GPU cluster |
+| Points-to-atlas | for the detections just made, or for ones you already have (`--detectors spotiflow --skip_detection` reuses `<outdir>/<brain>/detection/<version>/ch1.csv`) |
 
 To limit how much of the machine Nextflow uses, add a config:
 

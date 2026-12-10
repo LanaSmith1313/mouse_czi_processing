@@ -38,7 +38,7 @@ params.brainreg.grid_spacing = [-30]
 
 | Profile | For | What it sets |
 |---|---|---|
-| `local` | One Linux machine | Local executor, caches in `./work/`, detection off |
+| `local` | One Linux machine | Local executor, caches in `./work/`, detection off unless `--detectors spotiflow` (then on this machine's CPU) |
 | `test` | The demo dataset | `--input test_data/Small.czi --outdir results`; combine with `local` |
 | `slurm` | Any Slurm cluster | Resources per process ([`conf/slurm.config`](../conf/slurm.config)); add your site with `-c` ([Other clusters](other_clusters.md)) |
 | `epfl` | LSENS lab on Jed + Kuma | `slurm` + partitions, `/work/<affiliation>` caches and shared storage, `/scratch` work dir, NAS paths ([Running at EPFL](running_on_epfl.md)) |
