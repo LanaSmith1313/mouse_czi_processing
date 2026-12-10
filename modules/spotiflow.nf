@@ -42,6 +42,35 @@ process spotiflowDetectKuma {
 }
 
 /*
+ * Downloads the Spotiflow model (a zip of the model folder, spotiflow_model_url) into
+ * models_dir, once: only used when <models_dir>/<spotiflow_model> does not exist, so a model
+ * already in place (the lab's copy on the cluster) is used as it is. Runs on the host (wget,
+ * unzip), like setupFiji; on a cluster its node needs internet access.
+ */
+process downloadSpotiflowModel {
+    tag "${params.spotiflow_model}"
+    storeDir params.models_dir
+
+    output:
+    path "${params.spotiflow_model}"
+
+    script:
+    """
+    wget -q -O model.zip '${params.spotiflow_model_url}'
+    echo '${params.spotiflow_model_sha256}  model.zip' | sha256sum -c - || {
+        echo "ERROR: the model downloaded from ${params.spotiflow_model_url} does not match spotiflow_model_sha256"
+        exit 1
+    }
+    unzip -q model.zip
+    rm model.zip
+    if [ ! -f '${params.spotiflow_model}/best.pt' ]; then
+        echo "ERROR: the zip has no ${params.spotiflow_model}/best.pt (spotiflow_model must name the folder in the zip)"
+        exit 1
+    fi
+    """
+}
+
+/*
  * Spotiflow on this machine, on the CPU (--detection_runner local, set by -profile local).
  * Same model, arguments and outputs as spotiflowDetectKuma, so everything after detection
  * (points-to-atlas, publishing) is the same. Much slower than the GPU cluster.

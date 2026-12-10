@@ -22,7 +22,7 @@ include { brainregEnvInstall;
           organizeChannelsForBrainreg } from './modules/brainreg'
 
 include { omeZarrEnvInstall; convertTiffToOmeZarr; publishOmeZarr; stageFusedCh1 } from './modules/ome_zarr'
-include { spotiflowDetectKuma; spotiflowEnvInstall; spotiflowDetectLocal; publishLocalDetections } from './modules/spotiflow'
+include { spotiflowDetectKuma; downloadSpotiflowModel; spotiflowEnvInstall; spotiflowDetectLocal; publishLocalDetections } from './modules/spotiflow'
 include { cellfinderDetectKuma } from './modules/cellfinder'
 include { writePipelineInfo } from './modules/pipeline_info'
 include { regQcEnvInstall;
@@ -544,8 +544,12 @@ workflow {
             error "cellfinder runs only on the GPU cluster (--detection_runner kuma). Use --detectors spotiflow, or --skip_cellfinder"
         }
         def spotiflow_model_path = "${params.models_dir}/${params.spotiflow_model}"
-        if (runner == 'local' && 'spotiflow' in detectors && runsDetector('spotiflow') && !file(spotiflow_model_path).exists()) {
-            error "No spotiflow model at ${spotiflow_model_path}: put the model folder there, or set --models_dir / --spotiflow_model (see docs/detection.md)"
+        // A missing model is downloaded (spotiflow_model_url) into models_dir before detection;
+        // a model already in place is used as it is
+        def spotiflow_model_missing = !file(spotiflow_model_path).exists()
+        if ('spotiflow' in detectors && runsDetector('spotiflow') && spotiflow_model_missing && !params.spotiflow_model_url) {
+            error "No spotiflow model at ${spotiflow_model_path} and no --spotiflow_model_url to download it from: " +
+                  "put the model folder there, or set --models_dir / --spotiflow_model (see docs/detection.md)"
         }
         def sig_ch = params.detection_signal_channel as int
         def bg_ch = params.detection_background_channel as int
@@ -591,17 +595,23 @@ workflow {
             spotiflow_input = signal_zarrs.map { key, zarr ->
                 tuple(key, zarr, detectionDir(key, params.spotiflow_version))
             }
+            spotiflow_model = spotiflow_model_missing
+                ? downloadSpotiflowModel()
+                : channel.value(file(spotiflow_model_path))
             if (runner == 'local') {
                 spotiflow_env = spotiflowEnvInstall()
                 spotiflowDetectLocal(
                     spotiflow_env,
-                    spotiflow_input.map { key, zarr, out_dir ->
-                        tuple(key, file(zarr), zarr, file(spotiflow_model_path), spotiflow_model_path, out_dir)
+                    spotiflow_input.combine(spotiflow_model).map { key, zarr, out_dir, model ->
+                        tuple(key, file(zarr), zarr, model, spotiflow_model_path, out_dir)
                     })
                 publishLocalDetections(spotiflowDetectLocal.out.detections)
                 detection_runs = detection_runs.mix(publishLocalDetections.out.detections)
             } else {
-                spotiflowDetectKuma(spotiflow_input)
+                // The GPU job reads the model from models_dir: when it is being downloaded, wait for it
+                spotiflowDetectKuma(spotiflow_model_missing
+                    ? spotiflow_input.combine(spotiflow_model).map { key, zarr, out_dir, _model -> tuple(key, zarr, out_dir) }
+                    : spotiflow_input)
                 detection_runs = detection_runs.mix(spotiflowDetectKuma.out.detections)
             }
         }
