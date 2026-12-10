@@ -18,7 +18,9 @@ process writePipelineInfo {
     path "pipeline_info/*", emit: files
 
     script:
-    def envs = ['brainreg_env', 'ome_zarr_env', 'regqc_env'].collect { "${params.env_cache_dir}/${it}" }.join(' ')
+    def env_names = ['brainreg_env', 'ome_zarr_env', 'regqc_env']
+    if (params.detection_runner == 'local') env_names << 'spotiflow_cpu_env'
+    def envs = env_names.collect { "${params.env_cache_dir}/${it}" }.join(' ')
     """
     mkdir -p pipeline_info
     cat > pipeline_info/params.json <<'PARAMS_JSON_EOF'
