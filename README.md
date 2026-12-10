@@ -106,4 +106,4 @@ Pipeline by **Nicolas Chiaruttini** ([BIOP, EPFL](https://biop.epfl.ch/)), exten
 
 ## License
 
-_To be added before the 1.0.0 release._
+[MIT](LICENSE). The tools the pipeline runs (Fiji and its plugins, brainreg / BrainGlobe, Spotiflow, cellfinder) and the atlases keep their own licenses.

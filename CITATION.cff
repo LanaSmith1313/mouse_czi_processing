@@ -10,6 +10,7 @@ authors:
     family-names: Smith
     affiliation: "Laboratory of Sensory Processing (LSENS), EPFL"
 version: 1.0.0
+license: MIT
 repository-code: "https://github.com/LanaSmith1313/mouse_czi_processing"
 keywords:
   - light-sheet microscopy
