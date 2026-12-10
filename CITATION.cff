@@ -9,6 +9,15 @@ authors:
   - given-names: Lana
     family-names: Smith
     affiliation: "Laboratory of Sensory Processing (LSENS), EPFL"
+  - given-names: Olivier
+    family-names: Burri
+    affiliation: "BioImaging and Optics Platform (BIOP), EPFL"
+  - given-names: Lorenzo
+    family-names: Tala
+    affiliation: "BioImaging and Optics Platform (BIOP), EPFL"
+  - given-names: Axel
+    family-names: Bisi
+    affiliation: "Laboratory of Sensory Processing (LSENS), EPFL"
 version: 1.0.0
 license: MIT
 repository-code: "https://github.com/LanaSmith1313/mouse_czi_processing"
