@@ -102,7 +102,7 @@ If you use this pipeline, please cite it (see [CITATION.cff](CITATION.cff)) and 
 
 ## Credits
 
-Pipeline by **Nicolas Chiaruttini** ([BIOP, EPFL](https://biop.epfl.ch/)), extended by **Lana Smith** (LSENS, EPFL). It combines [BIOP/lightsheet-brain-workflows](https://github.com/BIOP/lightsheet-brain-workflows) with cluster tooling from the LSENS lab. Original project: [NicoKiaru/mouse_czi_processing](https://github.com/NicoKiaru/mouse_czi_processing).
+This pipeline was developed by **Lana Smith**, **Nicolas Chiaruttini**, **Olivier Burri**, **Lorenzo Tala** and **Axel Bisi**. Original project: [NicoKiaru/mouse_czi_processing](https://github.com/NicoKiaru/mouse_czi_processing).
 
 ## License
 
