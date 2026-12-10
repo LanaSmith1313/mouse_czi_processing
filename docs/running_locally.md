@@ -21,7 +21,9 @@ wget -O test_data/Small.czi \
 nextflow run main.nf -profile local,test
 ```
 
-Results go to `./results/Small/`. The demo is a cleared mouse brain from the LSENS lab, imaged on a Zeiss LightSheet Z1: 32 tiles (4 × 8), one channel, 1.87 µm pixels and 100 µm between planes ([Zenodo record](https://zenodo.org/records/8305531)). The planes are far apart (and its orientation may not match the default `IPR`), so expect a poor registration verdict. The demo checks that every step runs, not registration quality.
+Results go to `./results/Small/`. The demo is a cleared mouse brain from the LSENS lab, imaged on a Zeiss LightSheet Z1: 32 tiles (4 × 8), one channel, 1.87 µm pixels and 100 µm between planes ([Zenodo record](https://zenodo.org/records/8305531)). The planes are far apart (and its orientation may not match the default `IPR`), so expect a poor registration verdict.
+
+> **Note:** the demo dataset is only for checking that the pipeline installs and runs end to end. Its registration and detection results are not representative of what the pipeline gives on real data, so don't use them to judge quality.
 
 ## Your own files
 
